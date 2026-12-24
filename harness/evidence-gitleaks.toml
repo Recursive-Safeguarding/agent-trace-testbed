@@ -1,0 +1,33 @@
+# Evidence scans extend the default rules.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Source file SHA-256 digests can match the generic API key rule."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(?:^|/)source_identity\.json$''']
+regexes = ['''^[A-Fa-f0-9]{64}$''']
+
+[[rules]]
+id = "evidence-authorization-bearer"
+description = "Bearer credential in an Authorization header"
+regex = '''(?i)(?:\\?["'])?authorization(?:\\?["'])?\s*:\s*(?:\\?["'])?bearer\s+([A-Za-z0-9._+/=-]{20,})'''
+secretGroup = 1
+
+[[rules]]
+id = "evidence-pem-private-key"
+description = "PEM private key marker"
+regex = '''-----BEGIN [A-Z ]*PRIVATE KEY-----'''
+
+[[rules]]
+id = "evidence-credential-assignment"
+description = "Credential in an evidence assignment, JSON field, or XML element"
+regex = '''(?i)(?:^|[^A-Za-z0-9_]|\\[nrt])(?:aws_secret_access_key|aws_session_token|aws_bearer_token_bedrock|bedrock_mantle_api_key|openai_api_key)(?:(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?|>\s*)([A-Za-z0-9._+/=-]{20,})'''
+secretGroup = 1
+
+[[rules]]
+id = "evidence-token-prefix"
+description = "Credential with an OpenAI, Anthropic, or Bedrock token prefix"
+regex = '''(?:^|[^A-Za-z0-9_]|\\[nrt])((?i:bedrock-api-key-)[A-Za-z0-9._-]{20,}|sk-[A-Za-z0-9_-]{20,})'''
+secretGroup = 1

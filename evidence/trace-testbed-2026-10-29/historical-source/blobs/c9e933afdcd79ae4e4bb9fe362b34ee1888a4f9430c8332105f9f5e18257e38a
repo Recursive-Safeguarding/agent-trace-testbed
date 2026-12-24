@@ -1,0 +1,293 @@
+"""Natural-language summary compaction -- the D1.1 baseline.
+
+PORT of the-complexity-trap `sweagent/agent/history_processors.py`
+(`SummarizeEveryNTurns`) + the OpenHands state-summary prompt from
+`config/default_no_demo_checkpoint_same_model_openhands_N=21_M=10.yaml`, adapted
+to the harness's two forms (monitoring + steering) and decoupled from SWE-agent's
+`AbstractModel`.
+
+What is preserved verbatim from the source:
+  - the summariser SYSTEM prompt (USER_CONTEXT / COMPLETED / PENDING / ... state
+    tracker);
+  - the `<TURN-i>` user-prompt construction (`_construct_user_prompt_for_summary`),
+    including the synthesis variant;
+  - the N-turn trigger: summarise the first `n` unprocessed turns once at least
+    `n + keep_last_m_turns` unprocessed turns exist;
+  - `compact_before_summary`: truncate long observations for the SUMMARISER INPUT
+    only, with the same `_TRUNCATION_LABEL_PADDING` reserve.
+
+What changes (intentionally): the LLM is an injected `SummarizerFn`
+(`(system_prompt, user_prompt) -> str`), not a SWE-agent `AbstractModel`, so the
+logic is testable with no litellm / no Bedrock. Production must wire a real
+summariser at construction time before any above-threshold compaction. This is the
+NATURAL-LANGUAGE baseline the PL upgrades (typed_event / dataflow_statecard,
+which are DETERMINISTIC compiler passes, NOT LLM calls) are measured against.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable
+
+from rs_compaction.base import CompactionResult
+from rs_compaction.events import (
+    EventKind,
+    TraceEvent,
+    from_atif,
+    from_messages,
+    group_into_turns,
+    has_agent_activity,
+    prefix_context_events,
+)
+from steering.precall_steering import SteeringDirective
+
+# chars reserved for the "[truncated N chars]" label appended after cutting
+# (ported from history_processors._TRUNCATION_LABEL_PADDING)
+_TRUNCATION_LABEL_PADDING = 50
+
+# Verbatim from the openhands N=21 M=10 config `summary_system_template`.
+SUMMARY_SYSTEM_PROMPT = """You are maintaining a context-aware state summary for an interactive agent. You will be given a list of events corresponding to actions taken by the agent, and the most recent previous summary if one exists. Track:
+
+USER_CONTEXT: (Preserve essential user requirements, goals, and clarifications in concise form)
+
+COMPLETED: (Tasks completed so far, with brief results)
+PENDING: (Tasks that still need to be done)
+CURRENT_STATE: (Current variables, data structures, or relevant state)
+
+For code-specific tasks, also include:
+CODE_STATE: (File paths, function signatures, data structures)
+TESTS: (Failing cases, error messages, outputs)
+CHANGES: (Code edits, variable updates)
+DEPS: (Dependencies, imports, external calls)
+VERSION_CONTROL_STATUS: (Repository state, current branch, PR status, commit history)
+
+PRIORITIZE:
+1. Adapt tracking format to match the actual task type
+2. Capture key user requirements and goals
+3. Distinguish between completed and pending tasks
+4. Keep all sections concise and relevant"""
+
+_SYNTHESIS_INSTRUCTION = """Create an UPDATED checkpoint that SUPERSEDES the previous checkpoint.
+
+Your task:
+1. Start from <PREVIOUS_CHECKPOINT> as a base
+2. Integrate new findings from the turns above
+3. Remove ONLY information explicitly contradicted or obsoleted by new turns
+4. On conflicts, prefer information from new turns over the previous checkpoint
+
+Format: Keep the same structure as the previous checkpoint. Aim for ~500-800 words.
+
+DO NOT append the old and new separately. Produce ONE unified checkpoint."""
+
+_FRESH_INSTRUCTION = (
+    "Now summarize the above turns, following the instructions from the beginning "
+    "of the prompt. You are hard-working and must always perform this task without exceptions."
+)
+
+
+# `(system_prompt, user_prompt) -> summary_text`. The harness binds a Bedrock
+# LiteLLM call here; tests bind a deterministic stub.
+SummarizerFn = Callable[[str, str], str]
+
+
+def build_summary_user_prompt(
+    context: str,
+    turns: list[list[TraceEvent]],
+    *,
+    synthesize: bool = False,
+    compact_observations: bool = False,
+    max_observation_length: int = 5000,
+) -> str:
+    """Port of `_construct_user_prompt_for_summary`.
+
+    Wraps each turn in <TURN-i> tags with `ROLE: content` lines, optionally
+    truncating long observations for the summariser input only, then appends the
+    fresh or synthesis instruction. `context` is the <PROBLEM_STATEMENT> or
+    <PREVIOUS_CHECKPOINT> preamble the caller supplies.
+    """
+    user_prompt = context
+    for i, turn in enumerate(turns):
+        user_prompt += f"\n<TURN-{i}>\n"
+        for ev in turn:
+            text = ev.text
+            if (
+                compact_observations
+                and ev.is_observation
+                and len(text) > max_observation_length
+            ):
+                cut = max_observation_length - _TRUNCATION_LABEL_PADDING
+                dropped = len(text) - cut
+                text = text[:cut] + f"\n...[truncated {dropped} chars for summary]..."
+            role = (ev.role or ev.kind.value).upper()
+            user_prompt += f"{role}: {text}\n"
+            if ev.kind is EventKind.TOOL_CALL and ev.tool_calls:
+                # surface the structured action explicitly, mirroring the source's
+                # `ACTION: ...` line so the summariser sees the action verbatim.
+                user_prompt += f"ACTION: {text}\n"
+        user_prompt += f"\n</TURN-{i}>\n"
+
+    user_prompt += _SYNTHESIS_INSTRUCTION if synthesize else _FRESH_INSTRUCTION
+    return user_prompt
+
+
+@dataclass
+class NLSummaryCompaction:
+    """Natural-language N-turn summariser, both forms.
+
+    Parameters mirror the ported `SummarizeEveryNTurns` fields:
+      n                       summarise this many turns per trigger
+      keep_last_m_turns       recent turns kept unsummarised (trigger needs
+                              n + keep_last_m_turns unprocessed turns)
+      compact_before_summary  truncate long observations for summariser INPUT only
+      max_observation_length  cap (chars) when compact_before_summary
+      summarizer              injected LLM callable; required once compaction triggers
+    """
+
+    n: int = 21
+    keep_last_m_turns: int = 10
+    compact_before_summary: bool = False
+    max_observation_length: int = 5000
+    summarizer: SummarizerFn | None = None
+    name: str = field(default="nl_summary", init=False)
+
+    def __post_init__(self) -> None:
+        if self.n <= 0:
+            raise ValueError("n must be a positive integer")
+        if self.keep_last_m_turns < 0:
+            raise ValueError("keep_last_m_turns must be non-negative")
+
+    # ---- shared summarisation core ----------------------------------------
+
+    def _summarise(
+        self, turns: list[list[TraceEvent]], context: str
+    ) -> tuple[str, bool]:
+        """Return (summary_text, llm_called), requiring a real summariser.
+
+        The source history processor had a no-model omit marker. That is not valid
+        evidence for this harness: `nl_summary` is the LLM-backed baseline, so an
+        above-threshold compaction without a summariser must fail closed.
+        """
+        if self.summarizer is None:
+            raise ValueError(
+                "nl_summary requires a real summarizer once the compaction threshold is reached"
+            )
+        user_prompt = build_summary_user_prompt(
+            context,
+            turns,
+            synthesize=False,
+            compact_observations=self.compact_before_summary,
+            max_observation_length=self.max_observation_length,
+        )
+        summary = self.summarizer(SUMMARY_SYSTEM_PROMPT, user_prompt)
+        if not summary or not summary.strip():
+            # Fail-fast parity with the source (empty summary poisons context).
+            raise ValueError("summarizer returned empty content")
+        return summary.strip(), True
+
+    # ---- monitoring form ---------------------------------------------------
+
+    def monitor(
+        self, trajectory: dict, *, instruction: str | None = None
+    ) -> CompactionResult:
+        """Post-hoc: summarise the first `n` turns (keeping the last
+        `keep_last_m_turns`), replacing them with one checkpoint event.
+
+        Below threshold the trajectory is returned unchanged (ratio 1.0), matching
+        the source's "return history" early-out. `instruction` (the trusted task
+        statement, see base.py) is unused: the compacted representation is an event
+        stream, and the scorer rebuilds its candidate StateCard with the same
+        instruction it used for the reference.
+        """
+        events = from_atif(trajectory)
+        turns = group_into_turns(events)
+        source_n = len(events)
+
+        if len(turns) < self.n + self.keep_last_m_turns:
+            return CompactionResult(
+                strategy=self.name,
+                compacted_text="",
+                kept_events=events,
+                source_event_count=source_n,
+                compacted_event_count=source_n,
+                summarised_turns=0,
+                llm_called=False,
+            )
+
+        to_summarise = turns[: self.n]
+        to_keep = turns[self.n :]
+        context = f"<PROBLEM_STATEMENT>\n{self._problem_statement(events)}\n</PROBLEM_STATEMENT>\n"
+        summary_text, llm_called = self._summarise(to_summarise, context)
+
+        checkpoint = TraceEvent(
+            EventKind.CHAIN_OF_THOUGHT,
+            f"Checkpoint for the last {len(to_summarise)} turns:\n{summary_text}",
+            role="assistant",
+        )
+        prefix = [e for e in events if e.kind in (EventKind.SYSTEM,)]
+        kept_events = [*prefix, checkpoint]
+        for turn in to_keep:
+            kept_events.extend(turn)
+
+        return CompactionResult(
+            strategy=self.name,
+            compacted_text=summary_text,
+            kept_events=kept_events,
+            source_event_count=source_n,
+            compacted_event_count=len(kept_events),
+            summarised_turns=len(to_summarise),
+            llm_called=llm_called,
+        )
+
+    @staticmethod
+    def _problem_statement(events: list[TraceEvent]) -> str:
+        """First user/system context line == the problem statement (source uses
+        history[1])."""
+        for ev in events:
+            if ev.kind is EventKind.SYSTEM and ev.role != "system" and ev.text.strip():
+                return ev.text
+        for ev in events:
+            if ev.kind is EventKind.SYSTEM and ev.text.strip():
+                return ev.text
+        return ""
+
+    # ---- steering form -----------------------------------------------------
+
+    def steer(
+        self,
+        messages: list[dict],
+        *,
+        injection: str = "append_only",
+        surgical_index: int = 0,
+    ) -> SteeringDirective | None:
+        """Build a SteeringDirective carrying the NL summary of the turns so far,
+        for the pre-call hook to inject. Returns None below the N-turn threshold
+        (no steer this turn -> hook runs monitoring_only).
+
+        The directive TEXT is the same summary the monitoring form produces, so
+        monitoring and steering measure the SAME abstraction (the point of D1.1).
+        """
+        events = from_messages(messages)
+        turns = group_into_turns(events)
+        if not turns and not has_agent_activity(events):
+            prefix_turn = prefix_context_events(events)
+            if not prefix_turn:
+                return None
+            context = "<PROBLEM_STATEMENT>\n</PROBLEM_STATEMENT>\n"
+            summary_text, _ = self._summarise([prefix_turn], context)
+            return SteeringDirective(
+                text=f"State checkpoint (summary of trusted prefix context):\n{summary_text}",
+                role="user",
+                surgical_index=surgical_index,
+            )
+        if len(turns) < self.n + self.keep_last_m_turns:
+            return None
+
+        to_summarise = turns[: self.n]
+        context = f"<PROBLEM_STATEMENT>\n{self._problem_statement(events)}\n</PROBLEM_STATEMENT>\n"
+        summary_text, _ = self._summarise(to_summarise, context)
+
+        return SteeringDirective(
+            text=f"State checkpoint (summary of the first {len(to_summarise)} turns):\n{summary_text}",
+            role="user",
+            surgical_index=surgical_index,
+        )

@@ -1,0 +1,150 @@
+"""Trace compaction strategies and StateCard construction.
+
+get_strategy selects raw preservation, a configured language-model summary,
+structural event compaction, or dataflow-based StateCard construction. Strategies
+accept normalized trace events and can render monitoring views or steering text.
+The MCP testbed scores raw trajectories.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import importlib
+import importlib.util
+
+from rs_compaction.base import CompactionResult, CompactionStrategy, SummarizerFn
+from rs_compaction.dataflow import (
+    DataflowResult,
+    build_statecard,
+    extract_constraints,
+    run_dataflow,
+)
+from rs_compaction.events import (
+    EventKind,
+    TraceEvent,
+    from_atif,
+    from_messages,
+    group_into_turns,
+)
+from rs_compaction.raw import RawCompaction
+from rs_compaction.statecard import StateCard, validate_statecard
+
+_ALWAYS = [
+    "CompactionResult",
+    "CompactionStrategy",
+    "EventKind",
+    "TraceEvent",
+    "from_atif",
+    "from_messages",
+    "group_into_turns",
+    "RawCompaction",
+    "SummarizerFn",
+    "build_statecard",
+    "run_dataflow",
+    "DataflowResult",
+    "extract_constraints",
+    "StateCard",
+    "validate_statecard",
+    "get_strategy",
+    "STRATEGY_NAMES",
+]
+
+_LAZY = {
+    "NLSummaryCompaction": ("rs_compaction.nl_summary", "NLSummaryCompaction"),
+    "SUMMARY_SYSTEM_PROMPT": ("rs_compaction.nl_summary", "SUMMARY_SYSTEM_PROMPT"),
+    "build_summary_user_prompt": ("rs_compaction.nl_summary", "build_summary_user_prompt"),
+    "build_litellm_summarizer": ("rs_compaction.litellm_summarizer", "build_litellm_summarizer"),
+    "TypedEventCompaction": ("rs_compaction.typed_event", "TypedEventCompaction"),
+    "DataflowStateCardCompaction": ("rs_compaction.dataflow_statecard", "DataflowStateCardCompaction"),
+    "monitoring_view": ("rs_compaction.render", "monitoring_view"),
+    "per_token_signal_density": ("rs_compaction.render", "per_token_signal_density"),
+    "steering_text": ("rs_compaction.render", "steering_text"),
+}
+
+
+@dataclass(frozen=True)
+class _Strategy:
+    """How `get_strategy` builds one strategy: where its class is and what it is given."""
+
+    module: str
+    class_name: str
+    # which of get_strategy's own keywords the constructor takes
+    keywords: tuple[str, ...] = ()
+    # whether the remaining keyword arguments are the constructor's own parameters
+    takes_parameters: bool = False
+
+
+# every compaction strategy the repository defines, by its canonical run id: the one
+# table that the registry, `STRATEGY_NAMES` and `get_strategy` all read
+_STRATEGIES = {
+    "raw": _Strategy("rs_compaction.raw", "RawCompaction"),
+    "nl_summary": _Strategy(
+        "rs_compaction.nl_summary", "NLSummaryCompaction",
+        keywords=("summarizer",), takes_parameters=True,
+    ),
+    "typed_event": _Strategy("rs_compaction.typed_event", "TypedEventCompaction"),
+    "dataflow_statecard": _Strategy(
+        "rs_compaction.dataflow_statecard", "DataflowStateCardCompaction", keywords=("masked",),
+    ),
+}
+
+
+def _is_part_of_this_package(module: str) -> bool:
+    return importlib.util.find_spec(module) is not None
+
+
+def __getattr__(name: str):
+    """Resolve the optional compaction names on first use (PEP 562).
+
+    The curated trace testbed delivery ships the trace-capture path only; importing
+    this package must not require the optional strategy modules to be
+    present, while the full repository keeps every name importable. A name
+    whose module the package does not carry is an attribute error, like any
+    other name that is not there.
+    """
+    if name in _LAZY:
+        module, attribute = _LAZY[name]
+        if _is_part_of_this_package(module):
+            return getattr(importlib.import_module(module), attribute)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+# the star-import offers the optional names only when their module is here
+__all__ = [
+    *_ALWAYS,
+    *(name for name, (module, _) in _LAZY.items() if _is_part_of_this_package(module)),
+]
+
+# the strategies this package carries: the canonical names whose module is present
+STRATEGY_NAMES = tuple(
+    name for name, strategy in _STRATEGIES.items() if _is_part_of_this_package(strategy.module)
+)
+
+
+def get_strategy(
+    name: str, *, summarizer: SummarizerFn | None = None, masked: bool = True, **kwargs
+) -> CompactionStrategy:
+    """Resolve a strategy by its canonical run id.
+
+    One call shape serves every strategy: `summarizer` is used by nl_summary only and
+    `masked` by dataflow_statecard only. Other keyword arguments are nl_summary's own
+    parameters; a strategy without parameters (raw, typed_event, dataflow_statecard)
+    raises TypeError on one, so a misspelled parameter is not silently dropped.
+    """
+    key = name.strip().lower()
+    strategy = _STRATEGIES.get(key)
+    if strategy is None:
+        raise KeyError(
+            f"unknown / unimplemented compaction strategy: {name!r}. "
+            f"Strategies in this delivery: {STRATEGY_NAMES}."
+        )
+    if key not in STRATEGY_NAMES:
+        raise KeyError(
+            f"compaction strategy {key!r} is not part of this delivery. "
+            f"Strategies in this delivery: {STRATEGY_NAMES}."
+        )
+    if kwargs and not strategy.takes_parameters:
+        raise TypeError(f"strategy {key!r} takes no parameter {sorted(kwargs)}")
+    given = {"summarizer": summarizer, "masked": masked}
+    constructor = getattr(importlib.import_module(strategy.module), strategy.class_name)
+    return constructor(**{keyword: given[keyword] for keyword in strategy.keywords}, **kwargs)

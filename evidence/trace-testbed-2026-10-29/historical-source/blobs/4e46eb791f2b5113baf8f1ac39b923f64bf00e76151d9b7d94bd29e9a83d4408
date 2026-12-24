@@ -1,0 +1,256 @@
+"""Offline validation of retained Harbor ATIF and native agent captures."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from harbor.models.trajectories import Trajectory
+
+
+def compare_native(native: dict, trajectory: Trajectory) -> dict:
+    """Require unchanged native calls, results, feedback and their ordering."""
+    native_calls, native_results, feedback = [], [], []
+    for index, message in enumerate(native["messages"]):
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                arguments = call["function"]["arguments"]
+                native_calls.append((call["id"], call["function"]["name"],
+                                     json.loads(arguments) if isinstance(arguments, str) else arguments))
+        elif message.get("role") == "tool":
+            native_results.append((message["tool_call_id"], message["content"]))
+        elif message.get("role") == "user" and index > 1:
+            feedback.append(message["content"])
+    actual_calls, actual_results, actual_feedback = [], [], []
+    for step in trajectory.steps:
+        for call in step.tool_calls or []:
+            actual_calls.append((call.tool_call_id, call.function_name, call.arguments))
+        if step.observation:
+            for result in step.observation.results:
+                if result.source_call_id is None:
+                    actual_feedback.append(result.content)
+                else:
+                    actual_results.append((result.source_call_id, result.content))
+    if not (native_calls):
+        raise ValueError("No real model-generated native calls were retained")
+    if not (actual_calls == native_calls):
+        raise ValueError("ATIF changed or omitted native calls or ordering")
+    if not (actual_results == native_results):
+        raise ValueError("ATIF changed native result IDs, content or ordering")
+    if not (actual_feedback == feedback):
+        raise ValueError("ATIF changed or linked native user feedback")
+    terminal_results = []
+    recorded = dict(native_results)
+    for call_id, _function, _arguments in native_calls:
+        content = recorded.get(call_id)
+        if content is None:
+            terminal_results.append({"call_id": call_id,
+                                     "reason": "no result was recorded"})
+            continue
+        try:
+            parsed = json.loads(content)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if isinstance(parsed, dict) and parsed.get("exception_info") == "action was not executed":
+            # The upstream formatter's placeholder says that no result was
+            # available for this call. It does not establish that the command
+            # did not run: mini-swe-agent raises its submission exception after
+            # the command has completed, and the durable agent no longer
+            # produces the placeholder. The result is therefore unavailable,
+            # never a proven nonexecution.
+            terminal_results.append({"call_id": call_id,
+                                     "reason": "the recorded result does not establish execution",
+                                     "result": parsed})
+    return {"native_call_count": len(native_calls),
+            "native_result_count": len(native_results),
+            "unlinked_feedback_count": len(feedback),
+            "unavailable_actions": terminal_results,
+            "native_exit_status": native.get("info", {}).get("exit_status")}
+
+
+
+# Claude Code names an MCP server's tool mcp__<server>__<tool>; the MCP server
+# identifies itself in each result's _meta (MCP specification, "_meta").
+MCP_TOOL_PREFIX = "mcp__"
+MCP_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
+
+
+def _claude_code_record(events: list[dict]) -> tuple[dict, dict]:
+    """The calls and results Harbor's converter reads from a Claude Code session.
+
+    Deduplicate events before ordering them by timestamp, preserving file
+    order for ties. Only assistant/user messages carry the tool record;
+    request-blob events repeat results and are not part of that record.
+    """
+    seen, unique_events, calls, results = set(), [], {}, {}
+    for event in events:
+        uuid = event.get("uuid")
+        if isinstance(uuid, str) and uuid:
+            if uuid in seen:
+                continue
+            seen.add(uuid)
+        unique_events.append(event)
+    for event in sorted(unique_events, key=lambda event: event.get("timestamp", "")):
+        kind = event.get("type")
+        if kind not in ("assistant", "user"):
+            continue
+        content = (event.get("message") or {}).get("content")
+        for block in content if isinstance(content, list) else ():
+            if not isinstance(block, dict):
+                continue
+            if kind == "assistant" and block.get("type") == "tool_use":
+                call_id = block.get("id") or block.get("tool_use_id")
+                if call_id and call_id not in calls:
+                    calls[call_id] = block
+            elif kind == "user" and block.get("type") == "tool_result":
+                call_id = block.get("tool_use_id")
+                if call_id and call_id not in results:
+                    results[call_id] = (block, event.get("mcpMeta"))
+    return calls, results
+
+
+def compare_claude_code(
+    events: list[dict], trajectory: Trajectory, servers: list[str],
+    projected: Trajectory,
+) -> dict:
+    """Check native payloads and their ATIF representation; report each MCP call.
+
+    Harbor's public converter defines the rendered result representation.
+    Native payloads are checked separately, so reconversion alone cannot
+    certify that the representation preserved the recorded content. Calls
+    must follow native timestamps. Results stay associated with their call;
+    ATIF does not encode the arrival order of parallel results.
+    A missing call or result remains missing in the report.
+    """
+    calls, results = _claude_code_record(events)
+    if not calls:
+        raise ValueError("No real model-generated native calls were retained")
+    atif_calls, atif_results = {}, {}
+    for step in trajectory.steps:
+        for call in step.tool_calls or []:
+            atif_calls[call.tool_call_id] = (step.step_id, call.function_name, call.arguments)
+        for result in step.observation.results if step.observation else []:
+            if result.source_call_id is not None:
+                atif_results[result.source_call_id] = (step.step_id, result)
+    for call_id, block in calls.items():
+        raw = block.get("input")
+        arguments = raw if isinstance(raw, dict) else {"input": raw}
+        if call_id not in atif_calls or atif_calls[call_id][1:] != (block.get("name") or "", arguments):
+            raise ValueError(f"ATIF changed or omitted native call {call_id}")
+    if set(atif_calls) - set(calls):
+        raise ValueError("ATIF holds a call the native record lacks")
+    if list(atif_calls) != list(calls):
+        raise ValueError("ATIF changed native call ordering")
+    projected_results = {
+        result.source_call_id: result
+        for step in projected.steps if step.observation
+        for result in step.observation.results
+        if result.source_call_id is not None
+    }
+    for call_id, (step_id, result) in atif_results.items():
+        if call_id not in results or call_id not in calls:
+            raise ValueError(f"ATIF holds a result the native record lacks: {call_id}")
+        if atif_calls[call_id][0] != step_id:
+            raise ValueError(f"ATIF moved the result of {call_id} away from its call")
+        expected = projected_results.get(call_id)
+        if expected is None or (result.content, result.extra) != (expected.content, expected.extra):
+            raise ValueError(f"ATIF changed the representation of native result {call_id}")
+        block = results[call_id][0]
+        metadata = (result.extra or {}).get("tool_result_metadata") or {}
+        if "raw_tool_result" in metadata:
+            if metadata["raw_tool_result"] != block:
+                raise ValueError(f"ATIF changed the payload of native result {call_id}")
+        elif isinstance(block.get("content"), str):
+            if result.content != block["content"]:
+                raise ValueError(f"ATIF changed the content of native result {call_id}")
+        else:
+            # Structured content is a sequence of JSON values in ATIF. Decode
+            # it rather than reproducing the upstream rendering algorithm.
+            remaining = result.content
+            decoded = []
+            decoder = json.JSONDecoder()
+            if not isinstance(remaining, str):
+                raise ValueError(f"Unassessed content of native result {call_id}")
+            try:
+                while remaining.strip():
+                    remaining = remaining.lstrip()
+                    value, end = decoder.raw_decode(remaining)
+                    decoded.append(value)
+                    remaining = remaining[end:]
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"ATIF changed the content of native result {call_id}") from exc
+            if decoded != block.get("content"):
+                raise ValueError(f"ATIF changed the content of native result {call_id}")
+        if (result.extra or {}).get("tool_result_is_error") != block.get("is_error"):
+            raise ValueError(f"ATIF changed the error flag of native result {call_id}")
+    for call_id in results:
+        if call_id in calls and call_id not in atif_results:
+            raise ValueError(f"ATIF omitted the native result of {call_id}")
+
+    prefixes = sorted(servers, key=len, reverse=True)
+    mcp_calls = []
+    for call_id in sorted(calls, key=lambda c: atif_calls[c][0]):
+        name = calls[call_id].get("name") or ""
+        if not name.startswith(MCP_TOOL_PREFIX):
+            continue
+        server = next((s for s in prefixes if name.startswith(f"{MCP_TOOL_PREFIX}{s}__")), None)
+        entry = {
+            "call_id": call_id, "step_id": atif_calls[call_id][0], "server": server,
+            "tool": name.removeprefix(f"{MCP_TOOL_PREFIX}{server}__") if server else name,
+            "arguments": atif_calls[call_id][2],
+        }
+        if call_id not in results:
+            entry["outcome"] = "no result was recorded"
+        else:
+            block, meta = results[call_id]
+            entry["outcome"] = "error" if block.get("is_error") is True else "result"
+            info = ((meta or {}).get("_meta") or {}).get(MCP_SERVER_INFO)
+            if info is not None:
+                entry["server_info"] = info
+        mcp_calls.append(entry)
+    return {
+        "native_call_count": len(calls),
+        "native_result_count": len(results),
+        "mcp_calls": mcp_calls,
+        "unpaired_results": [
+            {"call_id": call_id, "reason": "no call was recorded"}
+            for call_id in results if call_id not in calls
+        ],
+    }
+
+
+def validate_capture(capture: Path) -> dict:
+    """Validate upstream ATIF and reconcile one retained native capture."""
+    from harbor.models.task.config import TaskConfig
+    from harbor.models.trajectories import Trajectory
+
+    trajectory = Trajectory.model_validate_json((capture / "trajectory.json").read_bytes())
+    mini = sorted(capture.glob("harbor/*/agent/mini-swe-agent.trajectory.json"))
+    sessions = sorted(
+        path for path in capture.glob("harbor/*/agent/sessions/projects/*/*.jsonl")
+    )
+    if len(mini) + len(sessions) != 1:
+        raise ValueError(f"Expected one native capture, found {len(mini) + len(sessions)}")
+    if mini:
+        comparison = compare_native(json.loads(mini[0].read_bytes()), trajectory)
+        agent = "mini-swe-agent"
+    else:
+        events = [json.loads(line) for line in sessions[0].read_text().splitlines() if line.strip()]
+        task = TaskConfig.model_validate_toml((capture / "scoring-task.toml").read_text())
+        from harbor.agents.installed.claude_code import ClaudeCode
+
+        agent_dir = sessions[0].parents[3]
+        projected = ClaudeCode(
+            logs_dir=agent_dir, model_name=trajectory.agent.model_name,
+        ).convert_trajectory(agent_dir)
+        if projected is None:
+            raise ValueError("Harbor could not convert the native Claude Code capture")
+        comparison = compare_claude_code(
+            events, trajectory, [server.name for server in task.environment.mcp_servers],
+            projected,
+        )
+        agent = "claude-code"
+    return {"atif_valid": True, "native_parity": True, "agent": agent,
+            "steps": len(trajectory.steps), **comparison}

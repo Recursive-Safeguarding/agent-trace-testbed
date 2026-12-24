@@ -1,0 +1,44 @@
+"""Typed exception hierarchy for the trace testbed MCP adapter.
+
+Fail-loud only: no tool in mcp_adapter.server returns `None`, an empty object,
+or a `{"error": ...}` dict to signal failure. Every failure mode is one of the
+exceptions below, raised with the identifiers involved (path attempted,
+task_id, cost figures). Per the MCP SDK, an uncaught exception from a tool
+function becomes an `isError` tool result carrying the exception's message, so
+these are left to propagate rather than caught and reformatted.
+"""
+
+from __future__ import annotations
+
+
+class McpAdapterError(Exception):
+    """Base for every mcp_adapter-raised error."""
+
+
+class UnknownTaskError(McpAdapterError):
+    """Raised when a tool is given a task_id that does not exist under tasks_parent."""
+
+
+class RunNotFoundError(McpAdapterError):
+    """Raised when a run_id is unknown, or its trace/score file is missing."""
+
+
+class RunPendingError(McpAdapterError):
+    """Raised when a run was launched and has not finished: no outcome is recorded yet."""
+
+
+class PreflightFailedError(McpAdapterError):
+    """Raised when build_server()'s startup preflight chain fails."""
+
+
+class TrialFailedError(McpAdapterError):
+    """Raised when a Harbor trial ended with its own exception and left no agent trace.
+
+    The trial's recorded exception is the cause (an environment that would not
+    start, for one); the missing trace is only what that cause left behind.
+    """
+
+    def __init__(self, exception_type: str, exception_message: str) -> None:
+        super().__init__(f"{exception_type}: {exception_message}")
+        self.exception_type = exception_type
+        self.exception_message = exception_message

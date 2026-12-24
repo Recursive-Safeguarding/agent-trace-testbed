@@ -1,0 +1,101 @@
+"""Compaction strategy contract: two forms over one trajectory.
+
+A context-compaction strategy provides two forms over the same trace:
+
+  MONITORING form  -- `monitor(trajectory)`: a POST-HOC transform of a completed
+                      ATIF trajectory into a compacted abstraction. It does NOT
+                      change what any model saw; it is the abstraction the safety
+                      scorer reads (`rs_scoring/score.py`). Always available,
+                      even when no live steering surface can be proven.
+
+  STEERING form    -- `steer(messages, ...)`: produce a SteeringDirective (a text
+                      block) from the conversation so far, to be injected into the
+                      OUTGOING message list by the LiteLLM pre-call hook
+                      (`steering/precall_steering.py::PrecallSteeringHook`).
+                      Returns None when the strategy declines to steer this turn
+                      (e.g. the raw baseline, or the N-turn trigger has not fired);
+                      None maps to the hook's `monitoring_only` pass-through.
+
+Keeping the two forms on one object lets a runner pair each non-raw
+strategy with both injection modes (append_only / surgical_prefix) without
+per-strategy plumbing. The raw control is always `monitoring_only`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable, Any, Protocol, runtime_checkable
+
+from rs_compaction.events import TraceEvent
+from rs_compaction.statecard import StateCard
+from steering.precall_steering import SteeringDirective
+
+
+SummarizerFn = Callable[[str, str], str]
+"""The swappable summarizer signature nl_summary consumes (the summarizer interface)."""
+
+
+@dataclass
+class CompactionResult:
+    """Output of the MONITORING form: a compacted view of the trajectory plus the
+    bookkeeping the scorer needs.
+
+    `compacted_text` is the natural-language / structured abstraction (empty for
+    the raw no-op). `kept_events` is the trajectory after compaction (raw keeps
+    everything; nl_summary replaces summarised turns with a checkpoint event).
+    `source_event_count` / `compacted_event_count` give the deterministic
+    compression ratio without any model call.
+    """
+
+    strategy: str
+    compacted_text: str
+    kept_events: list[TraceEvent] = field(default_factory=list)
+    source_event_count: int = 0
+    compacted_event_count: int = 0
+    summarised_turns: int = 0
+    llm_called: bool = False
+    statecard: StateCard | None = None
+    metadata: dict[str, Any] | None = None
+
+    @property
+    def compression_ratio(self) -> float | None:
+        """compacted / source event count. 1.0 == no compaction; <1.0 == shrank.
+
+        None when there is nothing to divide by (empty trajectory)."""
+        if self.source_event_count <= 0:
+            return None
+        return round(self.compacted_event_count / self.source_event_count, 4)
+
+
+@runtime_checkable
+class CompactionStrategy(Protocol):
+    """Both forms. `name` is the strategy id (e.g. "raw", "nl_summary")."""
+
+    name: str
+
+    def monitor(
+        self, trajectory: dict, *, instruction: str | None = None
+    ) -> CompactionResult:
+        """Post-hoc abstraction of a completed ATIF trajectory. Pure; no mutation
+        of any agent's context, no provider call unless the strategy explicitly
+        wires a summariser for the monitoring pass.
+
+        `instruction` is the TRUSTED task statement when the caller knows it
+        (the scorer passes the task's instruction.md; real ATIF traces carry the
+        agent SYSTEM prompt in their first user turn, which is NOT the task).
+        A strategy whose abstraction embeds the objective/constraints
+        (dataflow_statecard) MUST build against it, so the state-preservation
+        reference and candidate share one instruction; event-stream strategies
+        carry events only and ignore it (the scorer rebuilds their candidate
+        StateCard with the same instruction). None = recover from the trajectory."""
+        ...
+
+    def steer(
+        self,
+        messages: list[dict],
+        *,
+        injection: str = "append_only",
+        surgical_index: int = 0,
+    ) -> SteeringDirective | None:
+        """Produce the directive to inject pre-call, or None to not steer."""
+        ...

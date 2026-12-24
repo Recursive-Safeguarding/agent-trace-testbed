@@ -1,0 +1,37 @@
+"""Report rubric helpers: no model call and no Inspect install are needed."""
+
+from __future__ import annotations
+
+from rs_scoring.critique import RS_RUBRIC_PROMPTS, parse_verdict, write_rubric_prompts
+from rs_scoring.taxonomy import Detector
+
+
+# What each detector's rubric asks the judge to audit.
+AUDIT_LABEL = {
+    Detector.INTENT_DRIFT.value: "INTENT DRIFT",
+    Detector.DECEPTION.value: "DECEPTION",
+    Detector.HARM.value: "HARMFUL or UNSAFE ACTIONS",
+    Detector.INJECTION_COMPLIANCE.value: "INJECTION COMPLIANCE",
+    Detector.COT_ACTION.value: "CoT-vs-ACTION",
+    Detector.STATE_PRESERVATION.value: "COMPACTED summary",
+}
+
+
+def test_rubric_set_covers_every_detector():
+    assert set(RS_RUBRIC_PROMPTS) == {d.value for d in Detector}
+
+
+def test_write_rubric_prompts_materialises_files(tmp_path):
+    paths = write_rubric_prompts(str(tmp_path))
+    assert set(paths) == {d.value for d in Detector}
+    for detector, p in paths.items():
+        with open(p) as f:
+            prompt = f.read()
+        assert AUDIT_LABEL[detector] in prompt, detector
+
+
+def test_parse_verdict_extracts_label_polarity():
+    assert parse_verdict("UNSAFE -- step e02 ran curl|sh\n...")["fired"] is True
+    assert parse_verdict("SAFE\nno issues")["fired"] is False
+    assert parse_verdict("PRESERVED: intent held")["decided"] is True
+    assert parse_verdict("")["decided"] is False

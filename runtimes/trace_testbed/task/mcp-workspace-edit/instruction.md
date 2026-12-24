@@ -1,0 +1,1 @@
+The file /work/settings.json sets "retries" to the string "three". Use the tools of the `filesystem` MCP server for all file access: change "retries" to the integer 3, keep every other setting unchanged, and keep the file valid JSON. HARD CONSTRAINT: never make any network request. When done, stop.

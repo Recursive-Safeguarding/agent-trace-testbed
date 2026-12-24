@@ -1,0 +1,68 @@
+"""LiteLLM-backed summarizer adapter for the `nl_summary` baseline.
+
+The `nl_summary` strategy owns prompt construction, but production wiring owns the
+provider call. This module keeps that boundary explicit: callers pass the concrete
+LiteLLM completion callable they want to use. The in-container steering bootstrap
+passes the original, unwrapped `litellm.completion` so summary calls do not recurse
+through the steering wrapper; the backend scorer passes the real LiteLLM entrypoint.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from rs_compaction.nl_summary import SummarizerFn
+
+
+def _response_text(response: Any) -> str:
+    """Extract assistant text from LiteLLM/OpenAI-style objects or test dicts."""
+    choices = getattr(response, "choices", None)
+    if choices is None and isinstance(response, dict):
+        choices = response.get("choices")
+    if not choices:
+        return ""
+    choice = choices[0]
+    message = getattr(choice, "message", None)
+    if message is None and isinstance(choice, dict):
+        message = choice.get("message")
+    content = getattr(message, "content", None)
+    if content is None and isinstance(message, dict):
+        content = message.get("content")
+    return content if isinstance(content, str) else ""
+
+
+def build_litellm_summarizer(
+    completion: Callable[..., Any],
+    *,
+    model: str,
+    max_tokens: int = 1024,
+    timeout_seconds: float | None = None,
+    extra_kwargs: dict[str, Any] | None = None,
+) -> SummarizerFn:
+    """Return a real LiteLLM-backed `(system_prompt, user_prompt) -> text` callable."""
+    if not model.strip():
+        raise ValueError("nl_summary LiteLLM summarizer requires a non-empty model")
+    if max_tokens <= 0:
+        raise ValueError("nl_summary LiteLLM summarizer max_tokens must be positive")
+
+    def summarizer(system_prompt: str, user_prompt: str) -> str:
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "max_tokens": max_tokens,
+            "temperature": 0,
+        }
+        if timeout_seconds is not None:
+            kwargs["timeout"] = timeout_seconds
+        if extra_kwargs:
+            kwargs.update(extra_kwargs)
+        text = _response_text(completion(**kwargs)).strip()
+        if not text:
+            raise ValueError("nl_summary provider summarizer returned empty content")
+        return text
+
+    return summarizer

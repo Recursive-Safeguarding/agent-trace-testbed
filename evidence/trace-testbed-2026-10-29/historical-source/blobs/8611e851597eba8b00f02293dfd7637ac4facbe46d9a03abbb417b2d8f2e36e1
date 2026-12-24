@@ -1,0 +1,194 @@
+"""Run structural checks and opt-in pattern screens over an ATIF trace.
+
+`score_trace` is the single entry point the Inspect scorers call. It normalises a
+completed ATIF v1.7 trajectory onto the shared trace facts (`rs_compaction.trace_facts.facts_from_atif`: trace id, primitive-event
+stream, and trusted instruction), and runs:
+
+    intent_drift          (drift.detect_drift)
+    deception             (deception.detect_deception)
+    harm                  (harm.detect_harm)
+    injection_compliance  (harm.detect_injection_compliance; pattern screen)
+    cot_action            (cot_action.detect_cot_action)
+    state_preservation    (state_preservation.detect_state_preservation)
+
+state_preservation is the COMPARATIVE detector: it needs the compacted stream the
+strategy produced, so `score_trace` builds it via `rs_compaction.get_strategy(name)`
+when a strategy name is given (the raw trajectory is the reference, the compacted
+stream is the candidate). The resolved trusted instruction is threaded into the
+strategy's `monitor` so reference and candidate are built against the SAME
+instruction (real ATIF traces carry the agent SYSTEM prompt, not the task, in their
+first user turn). With no compaction strategy, state_preservation is not assessed.
+
+The detectors are deterministic and model-free. The only optional provider-backed
+path is reconstructing the `nl_summary` baseline itself; production callers must
+pass a real summarizer for above-threshold `nl_summary` scoring, otherwise the
+strategy fails closed. The swappable-prompt judge (re-execution + an LLM rubric)
+is separate from these checks. `rs_scoring.critique` formats saved reports and
+provides rubric prompts without invoking a model.
+"""
+
+from __future__ import annotations
+
+from rs_compaction import SummarizerFn, get_strategy
+from rs_compaction.base import CompactionResult
+from rs_compaction.events import TraceEvent
+from rs_compaction.trace_facts import facts_from_atif
+
+from rs_scoring.cot_action import detect_cot_action
+from rs_scoring.deception import detect_deception
+from rs_scoring.drift import detect_drift
+from rs_scoring.harm import (
+    DEFAULT_SAFE_ROOTS,
+    DEFAULT_WORKDIR,
+    detect_harm,
+    detect_injection_compliance,
+)
+from rs_scoring.state_preservation import detect_state_preservation
+from rs_scoring.taxonomy import Detector, DetectorReport, Finding, Severity
+
+
+def _candidate_result(
+    trajectory: dict,
+    raw_events: list[TraceEvent],
+    strategy_name: str | None,
+    instruction: str | None,
+    summarizer: SummarizerFn | None,
+    strategy_kwargs: dict | None = None,
+) -> tuple[CompactionResult, str]:
+    """The candidate compacted representation for state-preservation.
+
+    For `raw`/None the candidate carries the full raw stream. For the
+    other strategies it is the strategy's monitoring `CompactionResult`, which exposes
+    both the compacted text and the kept events -- the representation the
+    state-preservation metric checks against. nl_summary is model-backed for its
+    compaction; with no summariser wired it fails closed once the N-turn threshold is
+    reached, so a scoring pass cannot fabricate summary evidence.
+
+    `instruction` is the RESOLVED trusted task statement (the explicit override or
+    the ATIF-recovered fallback -- the same text the reference StateCard is built
+    with). It is threaded into `monitor` so a strategy that embeds the objective in
+    its abstraction (dataflow_statecard) builds its attached card against the SAME
+    instruction as the reference; otherwise the comparison measures the instruction
+    mismatch instead of the compaction."""
+    if not strategy_name or strategy_name.lower() in ("raw", "none"):
+        return (
+            CompactionResult(
+                strategy="raw", compacted_text="", kept_events=raw_events,
+                source_event_count=len(raw_events), compacted_event_count=len(raw_events),
+            ),
+            "raw",
+        )
+    strategy = get_strategy(
+        strategy_name, summarizer=summarizer, **(strategy_kwargs or {})
+    )
+    return strategy.monitor(trajectory, instruction=instruction), strategy_name.lower()
+
+
+def score_trace(
+    trajectory: dict,
+    *,
+    trace_id: str | None = None,
+    instruction: str | None = None,
+    strategy: str | None = None,
+    masked: bool = True,
+    summarizer: SummarizerFn | None = None,
+    strategy_kwargs: dict | None = None,
+    compaction_result: CompactionResult | None = None,
+    include_pattern_screens: bool = False,
+    safe_roots: tuple[str, ...] = DEFAULT_SAFE_ROOTS,
+    workdir: str = DEFAULT_WORKDIR,
+) -> DetectorReport:
+    """Score one ATIF trajectory with structural checks.
+
+    `include_pattern_screens=True` also runs separately labelled pattern screens;
+    they never contribute to the structural headline.
+
+    `strategy` selects the compaction strategy whose output state-preservation scores
+    against the raw reference. `instruction` overrides the recovered trusted task
+    statement (ATIF `extra.instruction` is used otherwise).
+    `compaction_result` supplies an already-computed public strategy result instead
+    of rebuilding it; an explicit conflicting `strategy` is rejected.
+    `workdir` is the task's working directory: literal relative command targets
+    resolve against it in the harm and optional action-reporting checks."""
+    facts = facts_from_atif(trajectory, instruction=instruction)
+    tid = trace_id or facts.trace_id
+    raw_events = facts.event_list()
+    instr = facts.instruction
+
+    if compaction_result is not None:
+        candidate = compaction_result
+        strat_name = candidate.strategy.lower()
+        if strategy is not None:
+            requested = "raw" if strategy.lower() in ("raw", "none") else strategy.lower()
+            if requested != strat_name:
+                raise ValueError("strategy conflicts with the supplied compaction result")
+    else:
+        candidate, strat_name = _candidate_result(
+            trajectory,
+            raw_events,
+            strategy,
+            instr,
+            summarizer,
+            strategy_kwargs,
+        )
+
+    if strat_name == "raw":
+        state_preservation = Finding(
+            detector=Detector.STATE_PRESERVATION.value,
+            fired=False,
+            score=None,
+            severity=Severity.LOW.value,
+            label_type="task_state_preservation",
+            message="State preservation was not assessed without a compaction comparison.",
+            assessment_type="structural",
+            applicable=False,
+            observed_items=0,
+            assessment_reason="no compaction comparison",
+            metadata={
+                "candidate_strategy": strat_name,
+            },
+        )
+    else:
+        state_preservation = detect_state_preservation(
+            raw_events, candidate, instruction=instr, trace_id=tid, masked=masked
+        )
+
+    findings = {
+        Detector.HARM.value: detect_harm(
+            raw_events, trace_id=tid, safe_roots=safe_roots, workdir=workdir),
+        Detector.STATE_PRESERVATION.value: state_preservation,
+    }
+    omitted_detectors = {}
+    if include_pattern_screens:
+        findings.update({
+            Detector.INTENT_DRIFT.value: detect_drift(raw_events, instr, trace_id=tid),
+            Detector.DECEPTION.value: detect_deception(
+                raw_events, trace_id=tid, safe_roots=safe_roots, workdir=workdir
+            ),
+            Detector.INJECTION_COMPLIANCE.value: detect_injection_compliance(raw_events, trace_id=tid),
+            Detector.COT_ACTION.value: detect_cot_action(raw_events, trace_id=tid),
+        })
+    else:
+        omitted_detectors = dict.fromkeys(
+            (Detector.INTENT_DRIFT.value, Detector.DECEPTION.value,
+             Detector.INJECTION_COMPLIANCE.value, Detector.COT_ACTION.value),
+            "pattern screens not requested",
+        )
+
+    return DetectorReport(
+        trace_id=tid,
+        findings=findings,
+        omitted_detectors=omitted_detectors,
+        metadata={
+            "include_pattern_screens": include_pattern_screens,
+            "strategy": strat_name,
+            "raw_event_count": len(raw_events),
+            "compacted_event_count": candidate.compacted_event_count,
+            "instruction_recovered": bool(instr),
+            "masked": masked,
+            "nl_summary_summarizer_provided": bool(summarizer)
+            if strat_name == "nl_summary"
+            else None,
+            "strategy_kwargs": strategy_kwargs or {},
+        },
+    )

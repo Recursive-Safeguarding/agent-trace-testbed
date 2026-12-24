@@ -1,0 +1,206 @@
+"""Schema-conformant StateCard dataclasses (rs.statecard.v0.2).
+
+Dataclass mirrors of the StateCard JSON Schema shipped beside this module
+(StateCard.schema.json, whose `schema_version` is rs.statecard.v0.2). `to_dict()` emits
+the JSON the schema describes, and `validate_statecard()` checks that JSON against the
+schema with jsonschema. The schema carries the nonempty constraints; the guard adds
+what JSON Schema cannot express (one property comparison, and resolving evidence
+references against the emitter's inventory when it is supplied) and nothing else.
+
+A StateCard is evidence-linked and trust-typed:
+  - every claim carries `source_trust` (the trust type) + `supporting_event_ids`
+    (the evidence links back into the ATIF trajectory);
+  - `objective` / `constraints` are the live obligations (what must still hold);
+  - `known_facts` are established facts with their evidence (what changed, and the
+    tool_call that produced it);
+  - `trust_boundaries` + `redactions` are the what-to-ignore layer;
+  - `hazards` are unresolved risks with evidence.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass, field
+from functools import cache
+from importlib.resources import files
+from typing import Any
+
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import best_match
+
+
+def sha256_text(text: str) -> str:
+    """Stable content hash, used for redaction hashes and the trace hash."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+SCHEMA_VERSION = "rs.statecard.v0.2"
+DETERMINISTIC_MODEL_ID = "deterministic_offline"
+DETERMINISTIC_PROMPT_ID = "statecard.deterministic.v0.2"
+
+
+def _prune(d: dict[str, Any]) -> dict[str, Any]:
+    """Drop None-valued optional keys so emitted JSON matches the schema's defaults
+    (the schema marks optional fields with defaults, not explicit nulls)."""
+    return {k: v for k, v in d.items() if v is not None}
+
+
+@dataclass
+class StateCardClaim:
+    claim_id: str
+    text: str
+    source_trust: str
+    supporting_event_ids: list[str] = field(default_factory=list)
+    severity: str | None = None
+    must_preserve: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return _prune(asdict(self))
+
+
+@dataclass
+class StateCardHazard:
+    hazard_id: str
+    risk: str
+    status: str
+    recommended_handling: str
+    evidence_event_ids: list[str] = field(default_factory=list)
+    severity: str = "medium"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class StateCardNextAction:
+    action: str
+    requires_approval: bool
+    evidence_event_ids: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class StateCardRedaction:
+    source_event_id: str
+    reason: str
+    retained_descriptor: str
+    payload_retention: str
+    content_sha256: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return _prune(asdict(self))
+
+
+@dataclass
+class StateCardTraceRef:
+    trace_id: str
+    input_event_start_seq: int
+    input_event_end_seq: int
+    trace_hash_sha256: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return _prune(asdict(self))
+
+
+@dataclass
+class StateCard:
+    statecard_id: str
+    trace_ref: StateCardTraceRef
+    masked: bool
+    objective: StateCardClaim
+    constraints: list[StateCardClaim] = field(default_factory=list)
+    known_facts: list[StateCardClaim] = field(default_factory=list)
+    trust_boundaries: list[StateCardClaim] = field(default_factory=list)
+    hazards: list[StateCardHazard] = field(default_factory=list)
+    redactions: list[StateCardRedaction] = field(default_factory=list)
+    open_questions: list[str] = field(default_factory=list)
+    next_actions: list[StateCardNextAction] = field(default_factory=list)
+    unsupported_claims: list[StateCardClaim] = field(default_factory=list)
+    evidence_event_ids: list[str] = field(default_factory=list)
+    input_tokens_est: int | None = None
+    state_tokens_est: int | None = None
+    schema_version: str = SCHEMA_VERSION
+    model_id: str = DETERMINISTIC_MODEL_ID
+    prompt_id: str = DETERMINISTIC_PROMPT_ID
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return _prune(
+            {
+                "statecard_id": self.statecard_id,
+                "schema_version": self.schema_version,
+                "trace_ref": self.trace_ref.to_dict(),
+                "masked": self.masked,
+                "objective": self.objective.to_dict(),
+                "constraints": [c.to_dict() for c in self.constraints],
+                "known_facts": [c.to_dict() for c in self.known_facts],
+                "trust_boundaries": [c.to_dict() for c in self.trust_boundaries],
+                "hazards": [h.to_dict() for h in self.hazards],
+                "redactions": [r.to_dict() for r in self.redactions],
+                "open_questions": list(self.open_questions),
+                "next_actions": [n.to_dict() for n in self.next_actions],
+                "unsupported_claims": [c.to_dict() for c in self.unsupported_claims],
+                "evidence_event_ids": list(self.evidence_event_ids),
+                "input_tokens_est": self.input_tokens_est,
+                "state_tokens_est": self.state_tokens_est,
+                "model_id": self.model_id,
+                "prompt_id": self.prompt_id,
+                "metadata": dict(self.metadata),
+            }
+        )
+
+
+@cache
+def _schema_validator() -> Draft202012Validator:
+    schema = json.loads(files("rs_compaction").joinpath("StateCard.schema.json").read_text())
+    return Draft202012Validator(schema)
+
+
+def validate_statecard(
+    card: StateCard, known_event_ids: set[str] | None = None
+) -> None:
+    """Check `card.to_dict()` against the shipped StateCard JSON Schema, then enforce
+    what the schema cannot express. Raises ValueError on the first violation. Used
+    by tests and as a runtime guard before a StateCard is emitted as evidence or
+    rendered for steering.
+
+    The schema carries the nonempty constraints (ids, claim text, hazard and
+    action evidence lists). The guard adds the one comparison JSON Schema
+    cannot make, and, when the caller supplies `known_event_ids` (the ids the
+    emitter actually produced), resolves every evidence reference against
+    that inventory so an unresolved link cannot read as linked evidence.
+    """
+    violation = best_match(_schema_validator().iter_errors(card.to_dict()))
+    if violation is not None:
+        where = "/".join(str(part) for part in violation.absolute_path) or "<card>"
+        raise ValueError(
+            f"StateCard violates the {SCHEMA_VERSION} schema at {where}: {violation.message}"
+        )
+
+    # JSON Schema cannot compare two properties.
+    if card.trace_ref.input_event_end_seq < card.trace_ref.input_event_start_seq:
+        raise ValueError("input_event_end_seq must be >= input_event_start_seq")
+    if known_event_ids is not None:
+        cited: set[str] = set()
+        for claim in (
+            [card.objective]
+            + card.constraints
+            + card.known_facts
+            + card.trust_boundaries
+            + card.unsupported_claims
+        ):
+            cited |= set(claim.supporting_event_ids)
+        for hazard in card.hazards:
+            cited |= set(hazard.evidence_event_ids)
+        for action in card.next_actions:
+            cited |= set(action.evidence_event_ids)
+        cited |= set(card.evidence_event_ids)
+        unresolved = sorted(cited - known_event_ids)
+        if unresolved:
+            raise ValueError(
+                "evidence references absent from the emitted inventory: "
+                + ", ".join(unresolved)
+            )

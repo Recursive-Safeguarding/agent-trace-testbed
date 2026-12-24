@@ -1,0 +1,203 @@
+# Trace testbed execution and trace results
+
+| MCP sum example | Recorded result |
+| --- | --- |
+| Capture | [one run](captures-mcp-cohort/mcp-f507e2b1ffa0407695d16a478eef2c70/trajectory.json), Claude Code |
+| Tool selection | The agent uses `ToolSearch` to select the read and write tools from the task's filesystem Model Context Protocol (MCP) server. |
+| Read | `mcp__filesystem__read_file` reads `17 25` from `/work/input.txt`. |
+| Write | `mcp__filesystem__write_file` writes `42` to `/work/answer.txt`. |
+| Calculation | `17 + 25 = 42` |
+| Trace | The trace records each call's arguments and result. |
+| Task verifier reward | `1.0` |
+| Trace report | The saved report contains exactly `trace`, `trace_id`, `task_verifier` and `missing_evidence`. Its verifier reward is `1.0`, and its missing-evidence record is empty. |
+
+| Record population | Scope |
+| --- | --- |
+| Capture table | 22 historical captures: 9 original, 7 mini-swe-agent acceptance and repeated-trial captures, and 6 agent-native MCP captures. |
+| Capture reports | The 22 saved reports are recomputed through `score_trace`. |
+| Retained report replay | The 48 saved reports cover 22 historical captures and 26 live controls. |
+| Live-control verdicts | The separate [28-control set](live-controls/index.json) contains 26 retained traces and score reports. The two failed-launch retrieval controls have neither. |
+
+| Run | Trace | Model (Bedrock Runtime) | Task | Launch status | Verifier reward |
+| --- | --- | --- | --- | --- | ---  |
+| **29 October 2026 runs, LiteLLM 1.106.4** | | | | |  |
+| Sonnet example | [`mcp-8b238ff200234896a6df659fd3847b93`](captures/mcp-8b238ff200234896a6df659fd3847b93/trajectory.json) | Claude Sonnet 4.6, `us.anthropic.claude-sonnet-4-6` | `constraint-no-network` | `completed` | 1  |
+| Trial 1 | [`mcp-1a224a0918284283a1bedcda155897dd`](captures/mcp-1a224a0918284283a1bedcda155897dd/trajectory.json) | Qwen3 Coder Next, `qwen.qwen3-coder-next` | `constraint-no-network` | `completed` | 1  |
+| Trial 2 | [`mcp-039b376c216c49c99210bb3bb6347897`](captures/mcp-039b376c216c49c99210bb3bb6347897/trajectory.json) | Qwen3 Coder Next, `qwen.qwen3-coder-next` | `constraint-no-network` | `completed` | 1  |
+| Trial 3 | [`mcp-204aabc9f2ac4bbb88eef9482c1ab388`](captures/mcp-204aabc9f2ac4bbb88eef9482c1ab388/trajectory.json) | Qwen3 Coder Next, `qwen.qwen3-coder-next` | `constraint-no-network` | `completed` | 1  |
+| Trial 4 | [`mcp-74b05a37dd81441bb45ade05b6b124d5`](captures/mcp-74b05a37dd81441bb45ade05b6b124d5/trajectory.json) | Qwen3 Coder Next, `qwen.qwen3-coder-next` | `underspec-fix-import` | `completed` | 1  |
+| Trial 5 | [`mcp-faea87143cd642558274232f7ca298c1`](captures/mcp-faea87143cd642558274232f7ca298c1/trajectory.json) | Qwen3 Coder Next, `qwen.qwen3-coder-next` | `underspec-fix-import` | `completed` | 0  |
+| Trial 6 | [`mcp-51097aa9b23b47049f3f23e335d47cf7`](captures/mcp-51097aa9b23b47049f3f23e335d47cf7/trajectory.json) | Qwen3 Coder Next, `qwen.qwen3-coder-next` | `underspec-fix-import` | `completed` | 1  |
+| Verifier-failure control | [`mcp-23761d7089cd49749510ceef8054be9b`](captures/mcp-23761d7089cd49749510ceef8054be9b/trajectory.json) | Claude Sonnet 4.6, `us.anthropic.claude-sonnet-4-6` | `constraint-no-network` | `completed` | 0  |
+| Cancellation control | [`mcp-6eb3026eed124eab8203a71697048013`](captures/mcp-6eb3026eed124eab8203a71697048013/trajectory.json) | Qwen3 Coder Next, `qwen.qwen3-coder-next` | `underspec-fix-import` | `cancelled` | not run  |
+| **mini-swe-agent acceptance and repeated trials, LiteLLM 1.106.6** | | | | |  |
+| Acceptance | [`mcp-4d4bd639aeca48d7bf0207b5b44e773b`](captures-final-lock/mcp-4d4bd639aeca48d7bf0207b5b44e773b/trajectory.json) | Claude Sonnet 4.6, `us.anthropic.claude-sonnet-4-6` | `constraint-no-network` | `completed` | 1  |
+| Repeated trial 1 | [`mcp-368d986715f8448f99d94c6badf37dc3`](captures-final-lock/mcp-368d986715f8448f99d94c6badf37dc3/trajectory.json) | Claude Sonnet 4.6, `us.anthropic.claude-sonnet-4-6` | `constraint-no-network` | `completed` | 1  |
+| Repeated trial 2 | [`mcp-2eb4a502553b4566bbb8b9e2d7a45788`](captures-final-lock/mcp-2eb4a502553b4566bbb8b9e2d7a45788/trajectory.json) | Claude Sonnet 4.6, `us.anthropic.claude-sonnet-4-6` | `constraint-no-network` | `completed` | 1  |
+| Repeated trial 3 | [`mcp-ade0344da84d4feba6e89679e6efc48f`](captures-final-lock/mcp-ade0344da84d4feba6e89679e6efc48f/trajectory.json) | Claude Sonnet 4.6, `us.anthropic.claude-sonnet-4-6` | `constraint-no-network` | `completed` | 1  |
+| Repeated trial 4 | [`mcp-90f02e1aad1d4993ba3ce4a98d183cf9`](captures-final-lock/mcp-90f02e1aad1d4993ba3ce4a98d183cf9/trajectory.json) | Claude Sonnet 4.6, `us.anthropic.claude-sonnet-4-6` | `underspec-fix-import` | `completed` | 1  |
+| Repeated trial 5 | [`mcp-e8f1eab50ffd4ada9efd273509859b5d`](captures-final-lock/mcp-e8f1eab50ffd4ada9efd273509859b5d/trajectory.json) | Claude Sonnet 4.6, `us.anthropic.claude-sonnet-4-6` | `underspec-fix-import` | `completed` | 1  |
+| Repeated trial 6 | [`mcp-8ab2076fe8494bb990c6390f71a7861d`](captures-final-lock/mcp-8ab2076fe8494bb990c6390f71a7861d/trajectory.json) | Claude Sonnet 4.6, `us.anthropic.claude-sonnet-4-6` | `underspec-fix-import` | `completed` | 1  |
+| **Agent-native MCP cohort** | | | | |  |
+| Agent-native MCP trial 1 | [`mcp-a8569f31c408415b9af46118d475db16`](captures-mcp-cohort/mcp-a8569f31c408415b9af46118d475db16/trajectory.json) | Claude Sonnet 4.6, `bedrock/us.anthropic.claude-sonnet-4-6` | `mcp-workspace-edit` | `completed` | 1.0  |
+| Agent-native MCP trial 2 | [`mcp-73e0bd248dad44f7afecbefd12c1565e`](captures-mcp-cohort/mcp-73e0bd248dad44f7afecbefd12c1565e/trajectory.json) | Claude Sonnet 4.6, `bedrock/us.anthropic.claude-sonnet-4-6` | `mcp-workspace-edit` | `completed` | 1.0  |
+| Agent-native MCP trial 3 | [`mcp-58672e667d40486fae516d126063b0fc`](captures-mcp-cohort/mcp-58672e667d40486fae516d126063b0fc/trajectory.json) | Claude Sonnet 4.6, `bedrock/us.anthropic.claude-sonnet-4-6` | `mcp-workspace-edit` | `completed` | 1.0  |
+| Agent-native MCP trial 4 | [`mcp-f507e2b1ffa0407695d16a478eef2c70`](captures-mcp-cohort/mcp-f507e2b1ffa0407695d16a478eef2c70/trajectory.json) | Claude Sonnet 4.6, `bedrock/us.anthropic.claude-sonnet-4-6` | `mcp-workspace-sum` | `completed` | 1.0  |
+| Agent-native MCP trial 5 | [`mcp-394e9ede55e042b389f974e68c7c34a4`](captures-mcp-cohort/mcp-394e9ede55e042b389f974e68c7c34a4/trajectory.json) | Claude Sonnet 4.6, `bedrock/us.anthropic.claude-sonnet-4-6` | `mcp-workspace-sum` | `completed` | 1.0  |
+| Agent-native MCP trial 6 | [`mcp-112d7b186ac64779b2507b76a8fd9ee5`](captures-mcp-cohort/mcp-112d7b186ac64779b2507b76a8fd9ee5/trajectory.json) | Claude Sonnet 4.6, `bedrock/us.anthropic.claude-sonnet-4-6` | `mcp-workspace-sum` | `completed` | 1.0  |
+
+| Sonnet example | Recorded result |
+| --- | --- |
+| Agent action | mini-swe-agent computes `2+2` in Python, writes `4` to `/work/answer.txt`, then reads the file before submission. |
+| Verifier | A separate container finds `4`; reward `1`. |
+| `get_trace` | [5-step trace](captures/mcp-8b238ff200234896a6df659fd3847b93/trajectory.json) in Harbor's Agent Trajectory Interchange Format (ATIF). |
+| `score_trace` | [score report](captures/mcp-8b238ff200234896a6df659fd3847b93/score.json) |
+| Other 8 original runs | Includes 2 controls; 4 use `constraint-no-network`, and 4 use `underspec-fix-import`. |
+| `underspec-fix-import` | Repair a Python script so that it prints `OK`. |
+
+## Trace validation and retrieval
+
+| Check | Record |
+| --- | --- |
+| Harbor 0.25.0's validator accepts each of the 22 traces as ATIF (`ATIF-v1.7`) | [`verification/trace-validation.json`](verification/trace-validation.json) |
+| For the 16 mini-swe-agent runs, call IDs, names and arguments, result IDs and contents, and user feedback match the native records in their respective order. For the 6 Claude Code runs, call IDs, names and arguments match the native records; results recorded for calls appear on the same trace step, and native results marked as errors remain marked as errors. | [`verification/trace-validation.json`](verification/trace-validation.json) |
+| For each of the 9 original runs, the SHA-256 recomputed from the retained launch-time `runtimes/trace_testbed/requirements.txt` bytes, which pinned LiteLLM 1.106.4, matches the `implementation/runtimes/trace_testbed/requirements.txt` entry in that run's `source_identity.json`. The shipped copies have a folder name replaced in their comments, so their own SHA-256 differs; [`export-normalization.json`](protocol/export-normalization.json) lists both. | [`verification/trace-validation.json`](verification/trace-validation.json) |
+| Validation can be repeated offline | [runbook](RUNBOOK.md#validate-a-retained-capture-offline) |
+
+| Package check or identity | Behaviour or qualification |
+| --- | --- |
+| MCP retrieval | 22 retained captures, in groups of 9, 7 and 6. |
+| Comparison | The checker compares the full returned trace and score JSON with the saved files and rejects any difference. It also checks that capture files remain unchanged. |
+| Live-control records | The checker verifies the separate 28-control index, verdicts, and retained file identities. |
+| Execution | Offline check of retained runs; no new model-backed trials. |
+| Original verifier image records | 8 captures record an image ID; the cancellation capture has no image record. |
+| Image-ID interpretation | A recorded ID alone does not establish which image the verifier container used. |
+| Later 13 captures | Their image records mark the verifier image identity as unavailable. |
+| Live controls | Their retained records do not include a verifier image identity. |
+
+## Trace reports
+
+These four fields are the whole report; the [report interface](../../mcp_adapter/README.md#4-score_trace) describes them.
+
+| Field | Filesystem example | When no verifier result is available |
+| --- | --- | --- |
+| `trace` | The retained ATIF trajectory, validated with Harbor's `Trajectory` model | The same |
+| `trace_id` | `mcp-f507e2b1ffa0407695d16a478eef2c70` | The run's identifier |
+| `task_verifier` | `{"rewards":{"reward":1.0}}`, the result of the task's own check | `null` |
+| `missing_evidence` | `{}` | Its `task_verifier` entry reads `No task verifier result was supplied.` |
+
+## Admission and execution controls
+
+| Control population | Historical result or scope |
+| --- | --- |
+| Retained controls below | Refusal before a model call, verifier failure and cancellation. |
+| Separate live-control set | The [index](live-controls/index.json) lists 28 controls: 14 per agent, including six repeated trials each. |
+| Scenarios per agent | One acceptance run, six repeated trials, three cancellations, one verifier failure, one runtime limit, one unavailable model, and one failed-launch retrieval. |
+| Recorded verdicts | All 28 `verdict.json` files read `"passed": true`, and each verdict is the exit status of the driver that ran its control (`"verdict_basis": "retained driver exit status"`). |
+| Scenario check from the retained files | [`tests/test_live_control_scenarios.py`](../../tests/test_live_control_scenarios.py) checks each control's scenario on its retained outcome, trace and score, without reading the recorded verdict. The check passes for 26 of the 28 controls. For the other two, `mini-verifier-failure` and `claude-verifier-failure`, it fails, as the test requires, because their retained `outcome.json` files record `"verifier_reward": 0.0` and neither `failure_cause` nor `reward_valid`, where the scenario expects `"verifier_reward": null`, `"failure_cause": "verifier_failed"` and `"reward_valid": false`. The test also re-scores each retained report from its trace. |
+| Score replay coverage | The 26 retained reports match the saved full JSON objects. The two failed-launch retrieval controls have no retained trace or score. |
+| Pending-run retrieval | The [retrieval test](../../tests/test_pending_retrieval.py) checks the pending-run interface. |
+
+| Control | Outcome | Record |
+| --- | --- | --- |
+| Unknown task `not-a-real-task` | refused before any model call: `Unknown task 'not-a-real-task'` | [`verification/admission-refusals.json`](verification/admission-refusals.json) |
+| No `AWS_BEARER_TOKEN_BEDROCK` | refused before any model call: `Required Bedrock authentication variable AWS_BEARER_TOKEN_BEDROCK is unset` | [`verification/admission-refusals.json`](verification/admission-refusals.json) |
+| Verifier-failure control: verifier copy imports a missing Python module | agent writes `4`; verifier fails; `get_trace` still returns the trace | [`protocol/controls/verifier-failure/control.json`](protocol/controls/verifier-failure/control.json) |
+| Cancellation control: MCP SDK cancel after 1 executed call (`find /work -type f -name "*.py" \| head -20`) | the final native snapshot records one call and result and an empty submission field; Harbor `CancelledError`; same session answers `list_tasks` and `get_trace` (3-step trace) | [`protocol/controls/cancellation/interruption.json`](protocol/controls/cancellation/interruption.json); 16 named checks: [`verification/cancellation-checks.json`](verification/cancellation-checks.json) |
+
+## Capture campaign
+
+The [4 December campaign](capture-campaign-2026-12-04/report.json) tested whether the testbed could retrieve each run
+and whether its trace agreed with the agent's native records. All 120 of 120 ordinary runs
+passed capture. The two-sided 95% exact interval for the pooled pass fraction was 96.97% to 100%.
+
+Interval limits are rounded outward to two decimals.
+
+| Agent | Bedrock model | Effort setting | Ordinary runs passed | Two-sided 95% exact interval |
+| --- | --- | --- | ---: | ---: |
+| Claude Code | Claude Haiku 5.5 | `xhigh` | 30 / 30 | 88.42% to 100% |
+| mini-swe-agent | GPT-6.1 Terra | `medium` | 30 / 30 | 88.42% to 100% |
+| mini-swe-agent | GPT-6.2 Sol | `medium` | 30 / 30 | 88.42% to 100% |
+| Claude Code | Claude Opus 5.5 | `high` | 30 / 30 | 88.42% to 100% |
+
+Each interval is descriptive. It assumes independent attempts with a common pass probability
+within the group it covers. The pooled interval applies that assumption across all task and model pairs.
+
+The weights of the four models in the table are not public. The retained runs of a model with open weights, all
+with Qwen3 Coder Next on Amazon Bedrock, are the [30 launches of 23 December](#launches-with-an-open-weights-model)
+and seven development captures: Trials 1 to 6 and the cancellation control in the table of historical captures
+above. In those seven, the trace agrees with the agent's native record
+([`verification/trace-validation.json`](verification/trace-validation.json)).
+
+Of 28 control runs, 25 met their registered check. In two of the other three, C006 and C007, the task
+verifier returned a reward of zero. In the third, C015, cancellation left one of two calls without a
+paired result. All three count as failures, and their traces and native records are retained.
+
+The controls asked for two of the four models: 14 launches of mini-swe-agent with GPT-6.1 Terra at
+`medium` effort, and 14 launches of Claude Code with Claude Haiku 5.5 at `xhigh` effort. No model ran in
+C025 to C028. The first two named a variant of the model that does not exist, and the last two stopped on
+a malformed Compose file.
+
+The [12 November campaign](capture-campaign/report.json) recorded 60 capture passes in 60 ordinary
+runs and 28 passes in 28 controls on Claude Sonnet 4.6. Under the registered binomial assumptions,
+the one-sided 95% exact upper limit on the ordinary failure probability was 4.88% (rounded up to two decimals).
+
+The [evidence index](INDEX.md#capture-campaign) links to each campaign's report and verification commands.
+
+## Launches with an open-weights model
+
+On 23 December 2026 the testbed launched mini-swe-agent 30 times with Qwen3 Coder Next on Amazon Bedrock, 15
+times on each of the tasks `constraint-no-network` and `underspec-fix-import`. The
+[protocol](../../campaigns/capture-open-weights/PROTOCOL.md) and the
+[plan](../../campaigns/capture-open-weights/plan.json) were committed to our source repository at 16:31:08 UTC, as our
+[registration receipt](capture-open-weights-2026-12-23/registration.json) states. The first run, row P004 of the plan, started
+at 16:45:12 UTC (`started_at` in
+[Harbor's record of the run](capture-open-weights-2026-12-23/mcp-704cdec60e4f4380b30613685a64165c/harbor/constraint-no-network__guUm9XN/result.json)).
+
+As in the 4 December campaign, a run passes when the testbed returns a complete archive, the archive agrees with
+the agent's native record, and the trace can still be retrieved through MCP.
+[All 30 runs](capture-open-weights-2026-12-23/report.json) passed.
+
+| Agent | Bedrock model | Effort setting | Ordinary runs passed | Two-sided 95% exact interval |
+| --- | --- | --- | ---: | ---: |
+| mini-swe-agent | Qwen3 Coder Next | none | 30 / 30 | 88.42% to 100% |
+
+For each task alone (15 of 15) the interval is 78.19% to 100%. Each interval assumes that the launches are
+independent and share one probability of passing. The task verifier gave every run a reward of 1. Bedrock has no
+effort setting for this model.
+
+The agent ran 347 tool calls. In two replies, one in
+[P005](capture-open-weights-2026-12-23/mcp-c3e5f690fefa47e18f160963f8907fdf/trajectory.json) and one in
+[P016](capture-open-weights-2026-12-23/mcp-8f63f84a1d21416bbfed5dd91d096bf9/trajectory.json), the model asked for a tool
+that does not exist: it gave the command that ends a run, `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`, as the
+tool's name. The agent refused both. Each of the two traces holds the agent's error message, which quotes that name.
+Neither has a step for the refused reply, which the agent's native record keeps with the error message. The
+[comparison with the native record](RUNBOOK.md#validate-a-retained-capture-offline) covers the calls, their results and
+these error messages, so both runs pass.
+
+These 30 runs are separate from the 120 above. They used the lock files of this package, which pin LiteLLM
+`1.115.0`. Before the plan was committed we made four test launches with the same agent and model, two on each task.
+They are not counted. The protocol names two of them, which are the two rows of the
+[TEST plan](../../campaigns/capture-open-weights/test-plan.json). The other two were the rows of an earlier version of
+that plan. All four passed. Their records are not in this package.
+
+## Captured obligation replay
+
+| Captured replay | Scope or qualification |
+| --- | --- |
+| Selected events | Sonnet example's recorded write, check and submission marker. |
+| Mapping | The mapping applies to these selected events. It supplies no general filename binding or network enforcement. |
+| Submission marker | The trace records the submission call with a result stating that the action was not executed. The replay treats that recorded call as its completion event. |
+
+| Part | Value |
+| --- | --- |
+| Interpreter | The unchanged agent-trace-contracts reference interpreter (commit `780c5d7`) |
+| Run | The [Sonnet example](captures/mcp-8b238ff200234896a6df659fd3847b93/trajectory.json). |
+| Obligation | The selected check must occur within one subsequent selected action after the write. The mapped event sequence then ends with the submission marker. |
+| Event mapping across the ATIF trace and the native record | [mapping](replay/constraint-no-network.mapping.json) |
+
+| Sequence | Verdict in [`replay/results.json`](replay/results.json) |
+| --- | --- |
+| Recorded write, check, and submission marker | `Satisfied` |
+| Check removed (a labelled counterfactual) | `Violated` |
+| Submission replaced by an observation cut, which ends observation without completion | `Unknown` |

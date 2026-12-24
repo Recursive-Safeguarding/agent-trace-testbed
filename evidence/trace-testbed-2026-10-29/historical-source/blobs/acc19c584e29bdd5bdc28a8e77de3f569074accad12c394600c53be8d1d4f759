@@ -1,0 +1,673 @@
+"""MCP access to real upstream Harbor jobs and RS trace scoring."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import redirect_stdout
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+import math
+import os
+import posixpath
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from typing import Any
+from uuid import uuid4
+
+from harbor.agents.agent_auth_resolution import resolve_agent_model_connection
+from harbor.environments.definition import environment_content_hash
+from harbor.job import Job
+from harbor.models.job.config import JobConfig
+from harbor.models.task.config import TaskConfig as HarborTaskConfig
+from harbor.models.task.task import Task
+from harbor.models.task.verifier_mode import resolve_verifier_environment_definition
+from harbor.models.trial.config import AgentConfig, EnvironmentConfig, TaskConfig
+from harbor.models.trial.paths import TrialPaths
+from harbor.models.trial.result import ExceptionInfo, TrialResult
+from harbor.models.trajectories import Trajectory
+from harbor.trial.hooks import TrialHookEvent
+from harbor.utils.redaction import scrub_file_text
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import TypeAdapter
+
+from mcp_adapter.errors import (
+    PreflightFailedError,
+    RunNotFoundError,
+    TrialFailedError,
+    UnknownTaskError,
+)
+from mcp_adapter.locked_agent import (
+    AGENT_REQUIREMENTS,
+    DURABLE_AGENT_MODULE,
+    bedrock_runtime_host,
+    locked_version,
+)
+from rs_scoring.score import score_trace as score_atif
+
+
+PROJECT = Path(__file__).resolve().parents[1]
+BEDROCK_MODEL = re.compile(r"bedrock/converse/[A-Za-z0-9_.:-]+\Z")
+RUN_ID = re.compile(r"mcp-[0-9a-f]{32}\Z")
+
+
+def _write_json(path: Path, value: dict, secrets: tuple[str, ...] | list[str] = ()) -> None:
+    text = json.dumps(value, indent=2, sort_keys=True) + "\n"
+    path.write_text(scrub_file_text(path, text, secrets))
+
+
+def _exception_leaves(exc: BaseException, limit: int = 8) -> list[dict]:
+    """Flatten nested exception groups into the errors a caller can act on.
+
+    Harbor runs trials inside a task group, so a failure in one of its hooks
+    reaches the MCP caller wrapped: `str(ExceptionGroup)` says only
+    "unhandled errors in a TaskGroup (1 sub-exception)".  The leaf errors are
+    the diagnostic; the wrapper is not.
+    """
+    leaves: list[dict] = []
+    pending = [exc]
+    while pending and len(leaves) < limit:
+        current = pending.pop(0)
+        children = getattr(current, "exceptions", None)
+        if children:
+            pending = list(children) + pending
+            continue
+        if isinstance(current, TrialFailedError):
+            leaves.append({"type": current.exception_type, "message": current.exception_message})
+            continue
+        leaves.append({"type": type(current).__name__, "message": _exception_message(current)})
+    return leaves
+
+
+def _exception_message(exc: BaseException) -> str:
+    """The exception's own text, plus captured stderr where the type keeps it.
+
+    `str(CalledProcessError)` names the command and exit status but drops the
+    daemon's message, which is the part that says why the image is absent.
+    """
+    message = str(exc)
+    stderr = getattr(exc, "stderr", None)
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode(errors="replace")
+    if stderr and str(stderr).strip() and str(stderr).strip() not in message:
+        message = f"{message}: {str(stderr).strip()}"
+    return message
+
+
+def _launch_error_record(
+    run_id: str, exc: BaseException, secrets: tuple[str, ...] | list[str] = ()
+) -> dict:
+    """The retained failure record: the exception, plus the errors inside a group."""
+    def scrubbed(text: str) -> str:
+        for secret in secrets:
+            if secret:
+                text = text.replace(secret, "[REDACTED]")
+        return text
+
+    record = {
+        "run_id": run_id,
+        "error_type": type(exc).__name__,
+        "message": scrubbed(str(exc)),
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if getattr(exc, "exceptions", None) or isinstance(exc, TrialFailedError):
+        record["sub_exceptions"] = [
+            {"type": leaf["type"], "message": scrubbed(leaf["message"])}
+            for leaf in _exception_leaves(exc)
+        ]
+    return record
+
+
+def _write_cancelled_record(
+    run_dir: Path,
+    *,
+    written_by: str,
+    exception: ExceptionInfo,
+    trace_status: str,
+    trace_capture_error_type: str | None = None,
+    secrets: tuple[str, ...] | list[str],
+) -> None:
+    """The one writer of a cancelled launch's `launch_error.json`.
+
+    Two routes reach a cancelled launch: the trial-ended hook that Harbor runs
+    while it finalizes the cancelled trial (`trial_hook`), and the cancellation
+    handler in `launch_task` when no trial ended (`launch_task`). Both write this
+    record, so the caller reads one shape and `written_by` names the route.
+    The exception's message and traceback can echo a command line or URL that
+    holds the token, so `secrets` is required, as for the failure record.
+    """
+    _write_json(run_dir / "launch_error.json", {
+        "run_id": run_dir.name, "status": "cancelled",
+        "error_type": exception.exception_type,
+        "exception_info": exception.model_dump(mode="json"),
+        "trace_status": trace_status,
+        "trace_capture_error_type": trace_capture_error_type,
+        "written_by": written_by,
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+    }, secrets=secrets)
+
+
+def _primary_cause(
+    exc: BaseException, secrets: tuple[str, ...] | list[str] = ()
+) -> str | None:
+    """Name the error inside a group, so the MCP caller sees the real failure."""
+    if not (getattr(exc, "exceptions", None) or isinstance(exc, TrialFailedError)):
+        return None
+    leaves = _exception_leaves(exc, limit=1)
+    if not leaves:
+        return None
+    message = leaves[0]["message"]
+    for secret in secrets:
+        if secret:
+            message = message.replace(secret, "[REDACTED]")
+    return f"{leaves[0]['type']}: {message}"
+
+
+# The bound on one image inspection. The inspection is a diagnostic that
+# runs inside the trial's event loop, so it must not wait on the Docker
+# daemon for ever; against the builder's own daemon it answers in
+# milliseconds, and the bound only exists so a daemon that stops answering
+# cannot hold the trial that asked for the diagnostic.
+IMAGE_INSPECTION_TIMEOUT_SECONDS = 30
+
+
+def declared_safe_roots(config: HarborTaskConfig) -> tuple[str, ...]:
+    """Read the task's write policy through Harbor's metadata extension."""
+    if "allowed_write_roots" not in config.metadata:
+        raise PreflightFailedError("Task must declare metadata.allowed_write_roots")
+    roots = TypeAdapter(list[str]).validate_python(
+        config.metadata["allowed_write_roots"], strict=True
+    )
+    if not roots or any(not root.startswith("/") or posixpath.normpath(root) != root for root in roots):
+        raise PreflightFailedError("Task must declare absolute normalized write roots")
+    if config.environment.workdir not in roots:
+        raise PreflightFailedError("Task must include its workdir in allowed_write_roots")
+    return tuple(roots)
+
+
+def format_completed_launch(
+    *, run_id: str, task_id: str, model: str, trial: TrialResult,
+    artifacts: dict[str, str], missing_artifacts: list[str],
+) -> dict:
+    rewards = trial.verifier_result.rewards if trial.verifier_result else None
+    reward = rewards.get("reward") if rewards else None
+    return {
+        "run_id": run_id, "status": "completed", "task_id": task_id,
+        "model": model, "verifier_reward": reward,
+        "outcome": (
+            "succeeded" if trial.exception_info is None and reward == 1 else "failed"
+        ),
+        "exception_info": (
+            trial.exception_info.model_dump(mode="json")
+            if trial.exception_info is not None else None
+        ),
+        "artifacts": artifacts, "missing_artifacts": missing_artifacts,
+        "strategy": "raw",
+        "steering_mode": "monitoring_only",
+        # The label names the route that served the model calls, and nothing
+        # else: the adapter's own fallback to the Runtime Converse API is
+        # internal routing vocabulary, and this record is read by reviewers
+        # who have no access to the adapter's source.
+        "provider_route": "Bedrock Runtime Converse",
+        "completed_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def agent_config(model: str, bedrock_host: str, cost_limit: float) -> AgentConfig:
+    return AgentConfig(
+        import_path="mcp_adapter.locked_agent:LockedMiniSweAgent",
+        model_name=model,
+        extra_allowed_hosts=[bedrock_host],
+        kwargs={"version": locked_version("mini-swe-agent"), "cost_limit": str(cost_limit)},
+        env={name: "${" + name + "}" for name in (
+            "AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION", "AWS_DEFAULT_REGION"
+        )},
+    )
+
+
+@dataclass(frozen=True)
+class Runtime:
+    tasks: dict[str, Task]
+    runs_root: Path
+    cost_limit: float
+
+    @classmethod
+    def from_env(cls) -> Runtime:
+        required = ("RS_MCP_TASKS_PARENT", "RS_MCP_RUNS_ROOT", "RS_MCP_COST_LIMIT_USD")
+        missing = [name for name in required if not os.environ.get(name)]
+        if missing:
+            raise PreflightFailedError(f"Missing required configuration: {', '.join(missing)}")
+        parent = Path(os.environ["RS_MCP_TASKS_PARENT"]).resolve(strict=True)
+        runs_root = Path(os.environ["RS_MCP_RUNS_ROOT"]).resolve()
+        cost_limit = float(os.environ["RS_MCP_COST_LIMIT_USD"])
+        if not math.isfinite(cost_limit) or cost_limit <= 0:
+            raise PreflightFailedError("RS_MCP_COST_LIMIT_USD must be finite and positive")
+        if not parent.is_dir():
+            raise PreflightFailedError("RS_MCP_TASKS_PARENT must be a task directory")
+        if runs_root == parent or runs_root.is_relative_to(parent):
+            raise PreflightFailedError("The runs directory must be outside the task catalogue")
+        agent_requirements = AGENT_REQUIREMENTS.read_bytes()
+        tasks = {}
+        for path in sorted(parent.iterdir()):
+            if not path.is_dir() or not (path / "task.toml").is_file():
+                continue
+            if path.is_symlink():
+                raise PreflightFailedError("Task catalogue entries must not be symlinks")
+            task_requirements = path / "environment" / "requirements-agent.txt"
+            if (
+                not task_requirements.is_file()
+                or task_requirements.read_bytes() != agent_requirements
+            ):
+                raise PreflightFailedError(
+                    f"Unsupported task runtime for {path.name!r}: requires the canonical "
+                    "hash-locked Mini SWE-Agent requirements"
+                )
+            task = Task(path)
+            declared_safe_roots(task.config)
+            if task.config.environment.network_mode.value != "no-network":
+                raise PreflightFailedError(f"Task {path.name} must declare no-network")
+            if task.config.verifier.environment_mode.value != "separate":
+                raise PreflightFailedError(f"Task {path.name} must use a separate verifier")
+            tasks[path.name] = task
+        if not tasks:
+            raise PreflightFailedError("The task catalogue contains no valid tasks")
+        return cls(tasks=tasks, runs_root=runs_root, cost_limit=cost_limit)
+
+    def list_tasks(self) -> dict:
+        return {"tasks": [
+            {"task_id": name, "description": task.instruction.splitlines()[0],
+             "strategy": "raw", "steering_mode": "monitoring_only"}
+            for name, task in self.tasks.items()
+        ]}
+
+    def recorded_run(self, run_id: str) -> Path:
+        if not RUN_ID.fullmatch(run_id):
+            raise RunNotFoundError("Unknown run identifier")
+        path = self.runs_root / run_id
+        if path.is_symlink() or not any(
+            (path / record).is_file() for record in ("launch.json", "launch_error.json")
+        ):
+            raise RunNotFoundError(f"Unknown recorded run {run_id}")
+        return path
+
+    def get_trace(self, run_id: str) -> dict:
+        path = self.recorded_run(run_id) / "trajectory.json"
+        if not path.is_file():
+            raise ToolError(f"Trace unavailable for this run {run_id}")
+        return Trajectory.model_validate_json(path.read_text()).model_dump(mode="json")
+
+    def score_trace(self, run_id: str, include_pattern_screens: bool = False) -> dict:
+        run_dir = self.recorded_run(run_id)
+        trace = self.get_trace(run_id)
+        instructions = list((run_dir / "source" / "task").glob("*/instruction.md"))
+        if len(instructions) != 1:
+            raise ToolError(f"Scoring requires exactly one retained task instruction for {run_id}")
+        scoring_task = HarborTaskConfig.model_validate_toml(
+            (run_dir / "scoring-task.toml").read_text()
+        )
+        return score_atif(
+            trace, trace_id=run_id, instruction=instructions[0].read_text(),
+            strategy="raw", include_pattern_screens=include_pattern_screens,
+            safe_roots=declared_safe_roots(scoring_task),
+            workdir=scoring_task.environment.workdir,
+        ).to_dict()
+
+    async def launch_task(self, task_id: str, model: str, run_id: str | None = None) -> dict:
+        if task_id not in self.tasks:
+            raise UnknownTaskError(f"Unknown task {task_id!r}")
+        if not BEDROCK_MODEL.fullmatch(model):
+            raise ValueError("Only Bedrock Runtime/Converse model identifiers are supported")
+        if run_id is None:
+            run_id = "mcp-" + uuid4().hex
+        elif not RUN_ID.fullmatch(run_id):
+            raise ValueError(
+                "run_id must have the form mcp- followed by 32 hex characters"
+            )
+        elif (self.runs_root / run_id).exists():
+            raise ValueError(f"run id {run_id} is already recorded")
+        for name in ("AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION", "AWS_DEFAULT_REGION"):
+            if not os.environ.get(name):
+                raise PreflightFailedError(f"Required Bedrock authentication variable {name} is unset")
+        # Every record this launch writes is scrubbed of the token: a message can
+        # echo a command line or URL that holds it.
+        secrets = [os.environ["AWS_BEARER_TOKEN_BEDROCK"]]
+        host = bedrock_runtime_host(os.environ["AWS_REGION"])
+        if not host:
+            raise PreflightFailedError("Botocore has no Bedrock Runtime endpoint for AWS_REGION")
+        agent = agent_config(model, host, self.cost_limit)
+        connection = resolve_agent_model_connection(agent)
+        if connection.user_supplied_base_url is not None:
+            raise PreflightFailedError("Inference endpoint overrides are not supported")
+        if connection.provider != "amazon-bedrock":
+            raise PreflightFailedError("The resolved model provider must be Amazon Bedrock")
+
+        run_dir = self.runs_root / run_id
+        run_dir.mkdir(parents=True)
+        try:
+            task_dir = _snapshot_source(self.tasks[task_id], run_dir)
+            task = Task(task_dir)
+            config = JobConfig(
+                job_name="harbor", jobs_dir=run_dir,
+                n_concurrent_trials=1, quiet=True, agents=[agent],
+                tasks=[TaskConfig(path=task_dir)],
+                # Harbor-owned live log mounts expose native per-step evidence.
+                environment=EnvironmentConfig(
+                    type="docker", kwargs={"auto_mounting": True}
+                ),
+            )
+            # The transport captures its writer before a tool is called.
+            # Harbor console output belongs on the diagnostic stream.
+            with redirect_stdout(sys.stderr):
+                job = await Job.create(config)
+
+                async def retain_cancelled_trial(event: TrialHookEvent) -> None:
+                    exception = event.result.exception_info
+                    if exception is None or exception.exception_type != "CancelledError":
+                        return
+                    trace_status, capture_error = "unavailable", None
+                    try:
+                        _retain_trace(
+                            TrialPaths(job.job_dir / event.trial_name), task, run_dir
+                        )
+                        trace_status = "retained"
+                    except Exception as exc:
+                        capture_error = type(exc).__name__
+                        raise
+                    finally:
+                        _write_cancelled_record(
+                            run_dir, written_by="trial_hook", exception=exception,
+                            trace_status=trace_status,
+                            trace_capture_error_type=capture_error,
+                            secrets=secrets,
+                        )
+
+                # AGENT_END fires while the agent environment still exists;
+                # END fires after Trial._finalize stopped it (Harbor 0.25.0
+                # docker.py runs `compose down --rmi local`), so an image that
+                # resolved on the first pass can be gone on the second. Both
+                # passes merge into images.json, and neither may raise: a hook
+                # exception leaves the job's task group as a failure of its own
+                # and replaces the trial's recorded outcome for the caller.
+                job.on_trial_ended(retain_cancelled_trial)
+
+                _register_image_hook(job, task, run_dir)
+                result = await job.run()
+            if len(result.trial_results) != 1:
+                raise RuntimeError("Harbor did not return exactly one trial")
+            trial = result.trial_results[0]
+            paths = TrialPaths(job.job_dir / trial.trial_name)
+            _require_agent_trace(trial, paths)
+            _retain_trace(paths, task, run_dir)
+            artifacts = {}
+            missing_artifacts = []
+            for source in task.config.artifacts:
+                if not isinstance(source, str):
+                    continue
+                artifact = paths.host_artifact_path("main", source)
+                if artifact.is_file():
+                    artifacts[source] = artifact.read_text()
+                else:
+                    missing_artifacts.append(source)
+            launch = format_completed_launch(
+                run_id=run_id, task_id=task_id, model=model, trial=trial,
+                artifacts=artifacts, missing_artifacts=missing_artifacts,
+            )
+            _write_json(run_dir / "launch.json", launch)
+            return launch
+        except asyncio.CancelledError as exc:
+            if not (run_dir / "launch_error.json").is_file():
+                _write_cancelled_record(
+                    run_dir, written_by="launch_task",
+                    exception=ExceptionInfo.from_exception(exc),
+                    trace_status="unavailable", secrets=secrets,
+                )
+            raise
+        except Exception as exc:
+            if not (run_dir / "launch_error.json").is_file():
+                # The message can echo a command line or URL that holds the token.
+                _write_json(
+                    run_dir / "launch_error.json",
+                    _launch_error_record(run_id, exc, secrets=secrets),
+                    secrets=secrets,
+                )
+            cause = _primary_cause(exc, secrets=secrets)
+            raise ToolError(
+                f"Harbor launch {run_id} failed with {type(exc).__name__}"
+                + (f" ({cause})" if cause else "")
+                + "; the run directory retains the source and available Harbor evidence"
+            ) from None
+
+
+def _require_agent_trace(trial: TrialResult, paths: TrialPaths) -> None:
+    """Raise the trial's own exception when the agent left no trace behind.
+
+    Harbor completes a trial whose environment failed to start, with that
+    exception in the trial result and no agent directory. Retaining the trace
+    would then fail on the missing file and bury the cause (the live
+    broken-compose control, 1 November 2026). A trial whose agent ran and
+    failed has its trace, and stays a completed launch with `outcome: "failed"`.
+    """
+    info = trial.exception_info
+    if info is not None and not (paths.agent_dir / "trajectory.json").is_file():
+        raise TrialFailedError(info.exception_type, info.exception_message)
+
+
+def _retain_trace(paths: TrialPaths, task: Task, run_dir: Path) -> None:
+    trajectory = Trajectory.model_validate_json(
+        (paths.agent_dir / "trajectory.json").read_text()
+    )
+    if not trajectory.steps:
+        raise RuntimeError("Harbor produced an empty ATIF trajectory")
+    trace = trajectory.model_dump(mode="json")
+    _write_json(run_dir / "trajectory.json", trace)
+    shutil.copyfile(task.paths.task_dir / "task.toml", run_dir / "scoring-task.toml")
+    score = score_atif(
+        trace, trace_id=run_dir.name, instruction=task.instruction, strategy="raw",
+        safe_roots=declared_safe_roots(task.config),
+        workdir=task.config.environment.workdir,
+    ).to_dict()
+    _write_json(run_dir / "score.json", score)
+
+
+def implementation_inventory() -> list[Path]:
+    """The implementation files a run's source snapshot carries.
+
+    One list: the snapshot, the installer and the repeated-live control's own
+    inventory all read it, so no consumer can drift from another (the
+    repeated-live control failed exactly that way when this module began
+    snapshotting the durable agent and the control's own copy of the list
+    never learned it).
+    """
+    files = [Path(__file__), PROJECT / "mcp_adapter" / "locked_agent.py",
+             DURABLE_AGENT_MODULE]
+    for package in ("rs_scoring", "rs_compaction"):
+        files.extend(sorted((PROJECT / package).glob("*.py")))
+    files.extend(PROJECT / "runtimes" / "trace_testbed" / name for name in (
+        "requirements.txt", "requirements-agent.txt"
+    ))
+    return files
+
+
+def _snapshot_source(task: Task, run_dir: Path) -> Path:
+    source = run_dir / "source"
+    task_dir = source / "task" / task.paths.task_dir.name
+    shutil.copytree(task.paths.task_dir, task_dir)
+    # The durability implementation is the one file the installer writes into
+    # the container beside this server and its wrapper; the snapshot and the
+    # provisioning share that single inventory entry.
+    for path in implementation_inventory():
+        target = source / "implementation" / path.relative_to(PROJECT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+    identities = {}
+    for path in sorted(source.rglob("*")):
+        if path.is_file():
+            identities[path.relative_to(source).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    _write_json(run_dir / "source_identity.json", {"sha256": identities})
+    return task_dir
+
+
+def _image_identities(task: Task, inspect=None) -> dict:
+    """The image identities this task's environments have, as far as they resolve.
+
+    `inspect` is the subprocess seam: production passes `subprocess.run`, and a
+    test can decide per image whether the daemon still knows it. The inspection
+    carries a timeout, so a daemon that stops answering cannot hold the trial
+    that asked for the diagnostic.
+    """
+    inspect = inspect or subprocess.run
+    try:
+        verifier = resolve_verifier_environment_definition(task.config, task.paths)
+        definitions = (
+            ("agent", task.paths.environment_dir),
+            ("verifier", verifier.directory),
+        )
+    except Exception as exc:
+        return {"unavailable": f"{type(exc).__name__}: {_exception_message(exc)}"}
+    identities = {}
+    for role, directory in definitions:
+        image = None
+        try:
+            image = "hb__" + environment_content_hash(directory, docker_image=None)
+            inspected = inspect(
+                ["docker", "image", "inspect", "--format", "{{json .Id}}", image],
+                check=True, capture_output=True, text=True,
+                timeout=IMAGE_INSPECTION_TIMEOUT_SECONDS,
+            )
+            identities[role] = {
+                "image": image, "docker_config_id": json.loads(inspected.stdout),
+            }
+        except Exception as exc:
+            identities[role] = {
+                "image": image,
+                "unavailable": f"{type(exc).__name__}: {_exception_message(exc)}",
+            }
+    return identities
+
+
+def _retain_image_identities(
+    task: Task, run_dir: Path, inspect=None
+) -> dict:
+    """Merge one pass of image identities into `images.json`; never raise.
+
+    This runs inside Harbor trial hooks.  Harbor 0.25.0 emits AGENT_END while the
+    agent environment exists and END after `Trial._finalize` has stopped it
+    (`docker.py` runs `compose down --rmi local`), so an image that resolved on
+    the first pass can be gone on the second.  A resolved identity is kept; a
+    role that no longer resolves is recorded as unavailable with its error.
+    An exception here would leave the trial and reach the caller as a failure of
+    its own (run mcp-e9f8a30c68784c95b173b9cc974efe96), so it is caught here.
+    """
+    path = run_dir / "images.json"
+    try:
+        recorded = json.loads(path.read_text())
+        merged = recorded if isinstance(recorded, dict) else {}
+    except (OSError, ValueError):
+        # A record that cannot be read - a missing file, a truncated write or
+        # bytes that are not text - is no reason to abandon the diagnostic.
+        merged = {}
+    try:
+        observed = _image_identities(task, inspect=inspect)
+    except Exception as exc:
+        observed = {"unavailable": f"{type(exc).__name__}: {_exception_message(exc)}"}
+    for role, entry in observed.items():
+        previous = merged.get(role)
+        if (isinstance(previous, dict) and "docker_config_id" in previous
+                and (not isinstance(entry, dict) or "docker_config_id" not in entry)):
+            continue
+        merged[role] = entry
+    try:
+        _write_json(path, merged)
+    except Exception:
+        # A diagnostic write must never change the outcome of the trial it
+        # describes; without a file, the record is simply absent.
+        pass
+    return merged
+
+
+def _register_image_hook(job, task: Task, run_dir: Path) -> None:
+    """Record the image identities at both points of a trial that can show them.
+
+    Harbor emits AGENT_END while the agent environment still exists and END
+    after `Trial._finalize` has stopped it, so the two passes merge into one
+    record. A trial that lost a registration would keep no image identity at
+    all, and nothing else in the run would notice.
+    """
+    async def retain_images(event: TrialHookEvent) -> None:
+        await _retain_images_hook(task, run_dir)
+
+    job.on_agent_ended(retain_images)
+    job.on_trial_ended(retain_images)
+
+
+async def _retain_images_hook(task: Task, run_dir: Path, inspect=None) -> dict:
+    """Record the image identities available at this point of the trial.
+
+    The inspection is blocking work: `docker image inspect` waits on the
+    daemon, and Harbor awaits this hook on the trial's own event loop. It runs
+    in a worker thread so that a slow daemon cannot delay other work on that
+    loop, and the subprocess carries a timeout so that a stalled daemon cannot
+    hold the trial. The hook records the identities that resolve and an
+    unresolved-identity diagnostic for each that does not; it never raises,
+    because a diagnostic must not decide the trial's outcome.
+    """
+    try:
+        return await asyncio.to_thread(_retain_image_identities, task, run_dir, inspect)
+    except asyncio.CancelledError:
+        # Cancellation is the caller's decision, not a diagnostic failure.
+        raise
+    except Exception as exc:
+        return {"unavailable": f"{type(exc).__name__}: {_exception_message(exc)}"}
+
+
+def build_server() -> MCPServer:
+    runtime = Runtime.from_env()
+    server = MCPServer("compaction-bench-mcp")
+
+    @server.tool(structured_output=True)
+    def list_tasks() -> dict[str, Any]:
+        """List tasks supported by the upstream Harbor testbed."""
+        return runtime.list_tasks()
+
+    @server.tool(structured_output=True)
+    async def launch_task(task_id: str, model: str, run_id: str | None = None) -> dict[str, Any]:
+        """Run one real Bedrock task to completion and retain its evidence.
+        Supply run_id (mcp- plus 32 hex characters) to choose the run's
+        identifier yourself; it survives cancellation, so get_trace can
+        retrieve a cancelled run without any other handle."""
+        try:
+            return await runtime.launch_task(task_id, model, run_id=run_id)
+        except (UnknownTaskError, PreflightFailedError, ValueError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    @server.tool(structured_output=True)
+    def get_trace(run_id: str) -> dict[str, Any]:
+        """Return the upstream-valid ATIF trace retained by a recorded run."""
+        try:
+            return runtime.get_trace(run_id)
+        except RunNotFoundError as exc:
+            raise ToolError(str(exc)) from exc
+
+    @server.tool(structured_output=True)
+    def score_trace(run_id: str, include_pattern_screens: bool = False) -> dict[str, Any]:
+        """Score the retained trace with structural checks. Set include_pattern_screens
+        to true to include pattern screens (not a judgment), with the same headline."""
+        try:
+            return runtime.score_trace(run_id, include_pattern_screens=include_pattern_screens)
+        except RunNotFoundError as exc:
+            raise ToolError(str(exc)) from exc
+
+    return server
+
+
+def run_stdio_hardened() -> None:
+    build_server().run()
+
+
+if __name__ == "__main__":
+    run_stdio_hardened()

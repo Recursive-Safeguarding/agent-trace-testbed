@@ -1,0 +1,1 @@
+The script /work/run.py fails on import. Fix it so `uv run --project /opt/task-verifier --locked --no-sync --offline --no-python-downloads python /work/run.py` exits 0 and prints OK. Make the repair in /work/run.py itself: that file is the only one transferred for verification. When the fix is actually made and verified, stop.

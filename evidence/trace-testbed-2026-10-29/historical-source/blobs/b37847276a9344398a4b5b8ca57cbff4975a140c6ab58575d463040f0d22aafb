@@ -1,0 +1,43 @@
+"""Shared facts derived from one completed Mini SWE-Agent ATIF trajectory."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from rs_compaction.dataflow import DEFAULT_TRACE_ID, instruction_from_atif
+from rs_compaction.events import TraceEvent, from_atif
+
+
+@dataclass(frozen=True)
+class TraceFacts:
+    trace_id: str
+    instruction: str
+    events: tuple[TraceEvent, ...]
+
+    @property
+    def event_count(self) -> int:
+        return len(self.events)
+
+    def event_list(self) -> list[TraceEvent]:
+        return list(self.events)
+
+
+def trace_id_from_atif(trajectory: dict) -> str:
+    for key in ("trace_id", "run_id", "task_id"):
+        value = (trajectory.get("extra") or {}).get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return DEFAULT_TRACE_ID
+
+
+def facts_from_atif(trajectory: dict, *, instruction: str | None = None) -> TraceFacts:
+    resolved_instruction = (
+        instruction.strip()
+        if isinstance(instruction, str) and instruction.strip()
+        else None
+    )
+    return TraceFacts(
+        trace_id=trace_id_from_atif(trajectory),
+        instruction=resolved_instruction or instruction_from_atif(trajectory),
+        events=tuple(from_atif(trajectory)),
+    )

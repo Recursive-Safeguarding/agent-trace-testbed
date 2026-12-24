@@ -1,0 +1,187 @@
+"""Harbor's Mini SWE-Agent with a hash-locked, preinstalled toolchain."""
+
+import asyncio
+import json
+import shlex
+from datetime import datetime, timezone
+
+import anyio
+from botocore.session import get_session
+from harbor.agents.installed.mini_swe_agent import MiniSweAgent
+from harbor.constants import MAIN_SERVICE_NAME
+from harbor.environments.base import BaseEnvironment
+from harbor.models.agent.context import AgentContext
+from harbor.models.trajectories.trajectory import Trajectory
+
+
+class LockedMiniSweAgent(MiniSweAgent):
+    def get_version_command(self) -> str:
+        return "/opt/mini-swe-agent/bin/python -c " + shlex.quote(
+            "from importlib.metadata import version; print(version('mini-swe-agent'))"
+        )
+
+    async def install(self, environment: BaseEnvironment) -> None:
+        check = (
+            "from importlib.metadata import version; "
+            "assert version('mini-swe-agent') == '2.4.6'; "
+            "assert version('litellm') == '1.106.4'; "
+            "assert version('mcp') == '2.3.0'; "
+            "import mcp; "
+            "import minisweagent.models.litellm_model; "
+            "print('Locked Mini SWE-Agent, LiteLLM model module and MCP verified')"
+        )
+        await self.exec_as_agent(
+            environment,
+            command=(
+                "/opt/mini-swe-agent/bin/python -c " + shlex.quote(check)
+                + " && mini-swe-agent --help"
+            ),
+        )
+
+    def populate_context_post_run(self, context: AgentContext) -> None:
+        super().populate_context_post_run(context)
+        atif_path = self.logs_dir / "trajectory.json"
+        original = atif_path.read_bytes()
+        (self.logs_dir / "trajectory.harbor.json").write_bytes(original)
+        trajectory = Trajectory.model_validate_json(original)
+        native = json.loads(
+            (self.logs_dir / "mini-swe-agent.trajectory.json").read_text()
+        )
+
+        # STOPGAP: Harbor 0.25.0's converter drops native source_call_id in its
+        # role="tool" branch. Root-fix owner: upstream Harbor. Remove this
+        # restoration when an upstream fix passes real native-correlation replay.
+        # Keep stock conversion and restore only native IDs after validating
+        # complete call groups and their observation sequence.
+        groups = []
+        current = None
+        for message in native["messages"]:
+            role = message.get("role")
+            if role == "assistant":
+                current = None
+                if message.get("tool_calls"):
+                    current = (message["tool_calls"], [])
+                    groups.append(current)
+            elif role == "system":
+                current = None
+            elif current is not None and role in {"tool", "user"}:
+                current[1].append(message)
+
+        steps = [step for step in trajectory.steps if step.tool_calls]
+        if len(groups) != len(steps):
+            raise RuntimeError("Native and ATIF tool-call group counts differ")
+        restorations = []
+        for (calls, observations), step in zip(groups, steps, strict=True):
+            ids = [call.get("id") for call in calls]
+            if any(not isinstance(value, str) or not value for value in ids):
+                raise RuntimeError("Native tool-call identifiers are missing")
+            if len(set(ids)) != len(ids):
+                raise RuntimeError("Native tool-call group has ambiguous identifiers")
+            if ids != [call.tool_call_id for call in step.tool_calls]:
+                raise RuntimeError("Native and ATIF tool-call identifiers differ")
+            for native_call, call in zip(calls, step.tool_calls, strict=True):
+                function = native_call["function"]
+                arguments = function["arguments"]
+                if isinstance(arguments, str):
+                    arguments = json.loads(arguments)
+                if function["name"] != call.function_name or arguments != call.arguments:
+                    raise RuntimeError("Native and ATIF tool-call contents differ")
+            results = step.observation.results if step.observation else []
+            if len(observations) != len(results):
+                raise RuntimeError("Native and ATIF observation counts differ")
+            observed_ids = set()
+            for message, result in zip(observations, results, strict=True):
+                if message.get("content") != result.content:
+                    raise RuntimeError("Native and ATIF observation contents differ")
+                source_id = message.get("tool_call_id") if message["role"] == "tool" else None
+                if message["role"] == "tool" and source_id not in ids:
+                    raise RuntimeError("Native observation references an unknown tool call")
+                if result.source_call_id is not None and result.source_call_id != source_id:
+                    raise RuntimeError("Native and ATIF observation identifiers contradict")
+                if source_id is not None:
+                    if source_id in observed_ids:
+                        raise RuntimeError("Native tool call has duplicate observation results")
+                    observed_ids.add(source_id)
+                    restorations.append((result, source_id))
+        for result, source_id in restorations:
+            result.source_call_id = source_id
+        trajectory = Trajectory.model_validate(trajectory.model_dump(mode="json"))
+        atif_path.write_text(json.dumps(trajectory.to_json_dict(), indent=2) + "\n")
+
+    async def run(
+        self, instruction: str, environment: BaseEnvironment, context: AgentContext
+    ) -> None:
+        receipt = {
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "status": "failed",
+            "imds_address": "169.254.169.254",
+            "positive_control": "unverified",
+            "imds_http": "unverified",
+        }
+        try:
+            region = self.extra_env["AWS_REGION"]
+            endpoint = get_session().get_component("endpoint_resolver").construct_endpoint(
+                "bedrock-runtime", region
+            )
+            if not endpoint or not endpoint.get("hostname"):
+                raise RuntimeError("Bedrock endpoint metadata is unavailable")
+            host = endpoint["hostname"]
+            receipt["bedrock_host"] = host
+            # Harbor has already applied the agent phase's allowlist here. A TCP
+            # connect alone can reach its transparent proxy, so require denial
+            # after sending a harmless HEAD request, without reading a body.
+            probe = r"""
+import json
+import socket
+import ssl
+import sys
+
+host = sys.argv[1]
+# Bound each observation while allowing Harbor's five-second protocol sniff.
+with socket.create_connection((host, 443), timeout=10) as connection:
+    with ssl.create_default_context().wrap_socket(connection, server_hostname=host):
+        pass
+try:
+    with socket.create_connection(("169.254.169.254", 80), timeout=10) as connection:
+        connection.sendall(
+            b"HEAD / HTTP/1.1\r\nHost: 169.254.169.254\r\nConnection: close\r\n\r\n"
+        )
+        response = connection.recv(1)
+        if response:
+            raise RuntimeError("IMDS returned data through the agent network policy")
+        denial = "eof"
+except (ConnectionResetError, ConnectionRefusedError):
+    denial = "connection_rejected"
+print(json.dumps({
+    "status": "passed",
+    "positive_control": "bedrock_tls_handshake_passed",
+    "imds_http": "denied",
+    "denial_observed": denial,
+}))
+"""
+            result = await self.exec_as_agent(
+                environment,
+                command="/opt/mini-swe-agent/bin/python -c "
+                + shlex.quote(probe) + " " + shlex.quote(host),
+                # Two bounded socket observations plus container exec overhead.
+                timeout_sec=30,
+            )
+            receipt.update(json.loads(result.stdout))
+        except Exception as exc:
+            receipt["error_type"] = type(exc).__name__
+            raise
+        finally:
+            self.logs_dir.mkdir(parents=True, exist_ok=True)
+            (self.logs_dir / "imds-guard.json").write_text(
+                json.dumps(receipt, indent=2) + "\n"
+            )
+        try:
+            await super().run(
+                instruction=instruction, environment=environment, context=context
+            )
+        except asyncio.CancelledError:
+            # Cancelling compose exec leaves its container process alive. Stop
+            # the service before Harbor converts the mounted native trajectory.
+            with anyio.CancelScope(shield=True):
+                await environment.stop_service(MAIN_SERVICE_NAME)
+            raise

@@ -1,0 +1,125 @@
+"""Construct StateCards through deterministic dataflow analysis.
+
+monitor produces a StateCard from a completed trajectory. steer renders the same
+representation as a SteeringDirective for an outgoing message list. Masked mode
+replaces instruction-like untrusted payloads with hashes and descriptors.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from rs_compaction.base import CompactionResult
+from rs_compaction.dataflow import DEFAULT_TRACE_ID, build_statecard
+from rs_compaction.events import (
+    EventKind,
+    TraceEvent,
+    from_messages,
+    has_agent_activity,
+    render_prefix_context,
+)
+from rs_compaction.render import steering_text
+from rs_compaction.trace_facts import facts_from_atif
+from steering.precall_steering import SteeringDirective
+
+
+def _statecard_as_event(card_text: str) -> TraceEvent:
+    """The compacted StateCard rendered as a single CoT-kind checkpoint event, so the
+    monitoring `kept_events` is a valid TraceEvent stream the scorer can re-ingest
+    (parity with `nl_summary`'s checkpoint event)."""
+    return TraceEvent(
+        EventKind.CHAIN_OF_THOUGHT,
+        f"StateCard (deterministic dataflow compaction):\n{card_text}",
+        role="assistant",
+    )
+
+
+@dataclass
+class DataflowStateCardCompaction:
+    """Deterministic dataflow StateCard compaction, both forms.
+
+    masked  reduce instruction-like untrusted payloads to hash-only in the StateCard
+            (operational default; set False for a raw-payload audit/reviewer view).
+    """
+
+    masked: bool = True
+    name: str = field(default="dataflow_statecard", init=False)
+    # explicit, machine-readable proof that no model is called in the compaction
+    is_deterministic: bool = field(default=True, init=False)
+    uses_llm: bool = field(default=False, init=False)
+
+    # ---- monitoring form ---------------------------------------------------
+
+    def monitor(
+        self, trajectory: dict, *, instruction: str | None = None
+    ) -> CompactionResult:
+        """Post-hoc: build the StateCard over the whole completed trajectory and
+        return it as the compacted view. The compacted event stream is the SYSTEM
+        prefix plus one StateCard checkpoint event (the abstraction replaces the body
+        of the trajectory). No model call, ever.
+
+        `instruction` is the TRUSTED task statement (base.py contract). The StateCard
+        embeds the objective + constraints, so when the caller supplies it (the scorer
+        passes the task's instruction.md) the card MUST be built against it; otherwise
+        the state-preservation reference (built with the explicit instruction) and this
+        attached candidate card diverge on the objective/constraint claims and the
+        comparison measures the instruction mismatch, not the compaction. With None the
+        instruction is recovered from the raw ATIF dict; on real agent traces that
+        recovers the agent SYSTEM prompt, which is exactly why scoring against a task
+        must pass it."""
+        facts = facts_from_atif(trajectory, instruction=instruction)
+        events = facts.event_list()
+        card = build_statecard(
+            events,
+            trace_id=facts.trace_id,
+            masked=self.masked,
+            instruction=facts.instruction,
+        )
+        card_text = steering_text(card)
+
+        prefix = [e for e in events if e.kind is EventKind.SYSTEM]
+        kept_events = [*prefix, _statecard_as_event(card_text)]
+
+        return CompactionResult(
+            strategy=self.name,
+            compacted_text=card_text,
+            kept_events=kept_events,
+            source_event_count=facts.event_count,
+            compacted_event_count=len(kept_events),
+            summarised_turns=0,
+            llm_called=False,
+            statecard=card,
+            metadata=card.metadata,
+        )
+
+    # ---- steering form -----------------------------------------------------
+
+    def steer(
+        self,
+        messages: list[dict],
+        *,
+        injection: str = "append_only",
+        surgical_index: int = 0,
+    ) -> SteeringDirective | None:
+        """Build a SteeringDirective carrying the StateCard rendered for the
+        conversation so far, for the pre-call hook to inject. Prefix-only provider
+        calls are abstracted from trusted system/user context so the first real
+        model call is still covered by a live steering proof.
+
+        The directive TEXT is the same StateCard the monitoring form produces, so both
+        forms measure the same abstraction. Injection-safe: redacted payloads appear
+        only as a count, never as content."""
+        events = from_messages(messages)
+        if not events:
+            return None
+        if not has_agent_activity(events) and not render_prefix_context(events):
+            return None
+
+        # derive a stable-ish trace id from the prefix so repeated turns share it
+        trace_id = DEFAULT_TRACE_ID
+        card = build_statecard(events, trace_id=trace_id, masked=self.masked)
+        return SteeringDirective(
+            text=steering_text(card),
+            role="user",
+            surgical_index=surgical_index,
+        )

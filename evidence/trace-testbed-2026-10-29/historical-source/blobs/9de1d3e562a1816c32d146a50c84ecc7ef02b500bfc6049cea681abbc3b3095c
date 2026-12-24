@@ -1,0 +1,126 @@
+"""Bedrock bearer token acceptance and gitleaks's own embedded-shape rule."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+
+
+# aws-bedrock-token-generator v1.1.0, token_generator.py:16,42-44 returns
+# "bedrock-api-key-" plus standard Base64; the version suffix is inside Base64.
+# https://github.com/aws/aws-bedrock-token-generator-python/blob/v1.1.0/aws_bedrock_token_generator/token_generator.py
+_BEDROCK_BEARER_ALPHABET_BODY = "A-Za-z0-9+/="
+BEDROCK_BEARER = re.compile("[" + _BEDROCK_BEARER_ALPHABET_BODY + "-]+" + r"\Z")
+GITLEAKS_VERSION = "8.30.1"
+# The gitleaks 8.30.1 linux_x64 release binary; its tarball digest
+# 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb is the
+# install-time check.
+GITLEAKS_SHA256 = "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509"
+BEDROCK_RULE = "aws-amazon-bedrock-api-key-short-lived"
+# One scan is measured at about 0.3 s; a wedged scanner must not wedge the row,
+# and every wait times out within minutes.
+GITLEAKS_SCAN_TIMEOUT_SECONDS = 300
+_SCAN_ARGS = (
+    "--enable-rule", BEDROCK_RULE, "--exit-code", "126",
+    "--no-banner", "--log-level", "error", "--redact=100",
+)
+
+
+class ScannerError(RuntimeError):
+    """The Bedrock scanner itself failed, which is not row evidence."""
+
+
+def synthetic_bedrock_token(label: str = "scan-control") -> str:
+    """A rule-shaped synthetic token for scan controls and tests, never a credential."""
+    body = base64.b64encode(
+        b"bedrock.amazonaws.com/?Action=CallWithBearerToken"
+        b"&Version=1.0.0&synthetic=" + label.encode()
+    ).decode()
+    return "bedrock-api-key-" + body
+
+
+def bedrock_scanner() -> str:
+    path = shutil.which("gitleaks")
+    if path is None:
+        raise ScannerError(f"gitleaks {GITLEAKS_VERSION} is required before a row can start")
+    return path
+
+
+def verify_bedrock_scanner(scanner: str) -> None:
+    """Refuse unless scanner is the pinned gitleaks binary."""
+    try:
+        result = subprocess.run(
+            [scanner, "version"], capture_output=True, text=True, check=False,
+            timeout=GITLEAKS_SCAN_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ScannerError(f"gitleaks {GITLEAKS_VERSION} did not answer its version check") from error
+    if result.returncode != 0 or result.stdout.strip() != GITLEAKS_VERSION:
+        raise ScannerError(f"gitleaks {GITLEAKS_VERSION} is required before a row can start")
+    with open(scanner, "rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != GITLEAKS_SHA256:
+        raise ScannerError(f"the pinned gitleaks {GITLEAKS_VERSION} binary is required before a row can start")
+
+
+def require_bedrock_scanner() -> str:
+    """Resolve gitleaks and verify it is the pinned binary; return that path.
+
+    The row driver resolves and verifies once, before its child runs, and
+    passes this path to every scan, so a shadow executable that the child
+    leaves on PATH serves none of them.
+    """
+    scanner = bedrock_scanner()
+    verify_bedrock_scanner(scanner)
+    return scanner
+
+
+def _run_scan(command: list[str], *, content: bytes | None = None) -> subprocess.CompletedProcess:
+    """Run one scan from a fresh empty cwd that no earlier process could plant.
+
+    gitleaks resolves configs from its working directory, so scanning from a
+    directory created after the row's child died removes the planting surface.
+    """
+    scan_cwd = tempfile.mkdtemp(prefix="gitleaks-scan-cwd-")
+    try:
+        return subprocess.run(
+            command, input=content, capture_output=True, check=False,
+            timeout=GITLEAKS_SCAN_TIMEOUT_SECONDS, cwd=scan_cwd,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ScannerError("gitleaks did not finish its Bedrock rule scan") from error
+    finally:
+        shutil.rmtree(scan_cwd, ignore_errors=True)
+
+
+def _finding(result: subprocess.CompletedProcess) -> bool:
+    if result.returncode == 126:
+        return True
+    if result.returncode == 0:
+        return False
+    raise ScannerError("gitleaks could not complete the Bedrock rule scan")
+
+
+def _require_working_rule(scanner: str) -> None:
+    """A known-positive canary must be flagged before any clean verdict stands.
+
+    The control label is fresh on every call, so no planted rule can key on it.
+    """
+    control = _run_scan(
+        [scanner, *_SCAN_ARGS, "stdin"],
+        content=synthetic_bedrock_token(os.urandom(8).hex()).encode() + b"\n",
+    )
+    if not _finding(control):
+        raise ScannerError("gitleaks did not flag its known-positive canary")
+
+
+def contains_bedrock_bearer_shape(content: bytes, scanner: str) -> bool:
+    """Whether gitleaks's Bedrock rule matches, with findings and errors distinct."""
+    _require_working_rule(scanner)
+    result = _run_scan([scanner, *_SCAN_ARGS, "stdin"], content=content)
+    return _finding(result)

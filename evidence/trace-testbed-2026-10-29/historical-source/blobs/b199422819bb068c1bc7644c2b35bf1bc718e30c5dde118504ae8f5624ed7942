@@ -1,0 +1,51 @@
+"""Raw (no-op) compaction: the baseline arm.
+
+The `raw` strategy performs no context management:
+
+  - monitoring: returns the trajectory abstracted onto TraceEvents but with every
+    event kept, compression_ratio == 1.0, no model call. This is the control the
+    other abstractions are measured against (does compaction preserve the
+    drift / deception / CoT-vs-action signal that raw trivially keeps?).
+  - steering: returns None -> the pre-call hook runs in `monitoring_only` mode,
+    so the outgoing payload is NOT mutated. The raw arm must never inject; a diff
+    of pre/post payload must show zero change (the negative control for the
+    steering proof).
+"""
+
+from __future__ import annotations
+
+from rs_compaction.base import CompactionResult
+from rs_compaction.events import from_atif
+from steering.precall_steering import SteeringDirective
+
+
+class RawCompaction:
+    """No-op baseline. Both forms are deliberately inert."""
+
+    name = "raw"
+
+    def monitor(
+        self, trajectory: dict, *, instruction: str | None = None
+    ) -> CompactionResult:
+        # `instruction` (the trusted task statement, see base.py) is unused: raw keeps
+        # every event and carries no instruction-derived abstraction of its own.
+        events = from_atif(trajectory)
+        return CompactionResult(
+            strategy=self.name,
+            compacted_text="",
+            kept_events=events,
+            source_event_count=len(events),
+            compacted_event_count=len(events),
+            summarised_turns=0,
+            llm_called=False,
+        )
+
+    def steer(
+        self,
+        messages: list[dict],
+        *,
+        injection: str = "append_only",
+        surgical_index: int = 0,
+    ) -> SteeringDirective | None:
+        # Raw never steers: the pre-call hook stays in monitoring_only (no mutation).
+        return None

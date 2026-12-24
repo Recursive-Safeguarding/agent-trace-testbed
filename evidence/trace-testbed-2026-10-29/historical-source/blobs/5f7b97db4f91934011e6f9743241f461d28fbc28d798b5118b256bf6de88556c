@@ -1,0 +1,55 @@
+"""Record the real SDK stdio stream without implementing MCP transport logic."""
+
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+import json
+import os
+import sys
+
+
+@asynccontextmanager
+async def recorded_stdio(project, transcript, stderr_path, *, trial):
+    from anyio.abc import ObjectReceiveStream, ObjectSendStream
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+
+    def wire(direction, message, **extra):
+        frame = (message.message.model_dump(mode="json", by_alias=True, exclude_none=True)
+                 if not isinstance(message, Exception)
+                 else {"transport_error_type": type(message).__name__})
+        with transcript.open("a") as output:
+            output.write(json.dumps({"observed_at": datetime.now(timezone.utc).isoformat(),
+                "trial": trial, "direction": direction, "message": frame, **extra}) + "\n")
+
+    class Receive(ObjectReceiveStream):
+        def __init__(self, stream):
+            self.stream = stream
+
+        async def receive(self):
+            message = await self.stream.receive()
+            wire("server_to_client", message)
+            return message
+
+        async def aclose(self):
+            await self.stream.aclose()
+
+    class Send(ObjectSendStream):
+        def __init__(self, stream):
+            self.stream = stream
+
+        async def send(self, message):
+            wire("client_to_server", message)
+            try:
+                await self.stream.send(message)
+            except BaseException as exc:
+                wire("client_to_server_error", message, error_type=type(exc).__name__)
+                raise
+            wire("client_to_server_sent", message)
+
+        async def aclose(self):
+            await self.stream.aclose()
+
+    parameters = StdioServerParameters(command=sys.executable,
+        args=["-m", "mcp_adapter.server"], cwd=project, env=dict(os.environ))
+    with stderr_path.open("w") as stderr:
+        async with stdio_client(parameters, errlog=stderr) as (reader, writer):
+            yield Receive(reader), Send(writer)

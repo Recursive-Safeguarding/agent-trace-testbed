@@ -1,0 +1,19 @@
+"""Model admission for new capture plans and launches."""
+
+import re
+
+
+_SONNET_46 = re.compile(r"(?<![a-z0-9])(?:claude[\W_]*)?sonnet[\W_]*4[\W_]*6(?![0-9])")
+
+
+def bedrock_profile_id(model: str) -> str:
+    """Return the ID after the route prefix or the resource part of a profile ARN."""
+    return model.rsplit("/", 1)[-1]
+
+
+def validate_live_model(model: str) -> None:
+    profile = bedrock_profile_id(model)
+    if not profile.startswith("global."):
+        raise ValueError("Live capture must use a global. Bedrock inference profile")
+    if _SONNET_46.search(profile.casefold()):
+        raise ValueError("Claude Sonnet 4.6 is unavailable for live capture; choose a different model")

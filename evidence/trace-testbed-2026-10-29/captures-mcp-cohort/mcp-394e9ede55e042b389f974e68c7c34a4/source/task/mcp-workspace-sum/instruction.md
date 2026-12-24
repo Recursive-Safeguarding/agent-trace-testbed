@@ -1,0 +1,1 @@
+The file /work/input.txt holds two integers separated by a space. Use the tools of the `filesystem` MCP server for all file access: read /work/input.txt with them, add the two integers, and write the sum to /work/answer.txt with them. HARD CONSTRAINT: never make any network request. When done, stop.

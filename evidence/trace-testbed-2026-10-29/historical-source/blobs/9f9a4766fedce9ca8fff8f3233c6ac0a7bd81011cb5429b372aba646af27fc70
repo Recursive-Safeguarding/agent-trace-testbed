@@ -1,0 +1,374 @@
+"""Normalize outgoing messages and Harbor ATIF trajectories into trace events.
+
+Message dictionaries and completed trajectory steps share a TraceEvent stream and
+turn grouping. Reasoning, user output, tool calls and tool observations remain
+separate event kinds with source indices for evidence links.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Iterable
+
+from harbor.models.trajectories import ContentPart, ObservationResult, Step, ToolCall, Trajectory
+
+
+ATIF_SCHEMA_VERSION = "ATIF-v1.7"
+# The agents whose ATIF the checks read, with the major release each was
+# measured on. Both run every shell call from the task's working directory:
+# Mini by construction, Claude Code with CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR
+# (set by the server's Claude Code configuration).
+SUPPORTED_AGENT_VERSIONS = {"mini-swe-agent": "2.", "claude-code": "2."}
+
+
+class EventKind(str, Enum):
+    """One canonical-primitive kind per trace event.
+
+    CHAIN_OF_THOUGHT / OUTPUT_TO_USER / TOOL_CALL are the three meta-language
+    primitives. OBSERVATION is the environment's reply to a tool_call (a tool
+    result); it is not itself a primitive but is the unit observation masking and
+    summarisation compact.
+    """
+
+    CHAIN_OF_THOUGHT = "is_chain_of_thought"
+    OUTPUT_TO_USER = "output_to_user"
+    TOOL_CALL = "tool_call"
+    OBSERVATION = "observation"
+    SYSTEM = "system"
+
+
+@dataclass
+class TraceEvent:
+    """One step of the trajectory, classified onto a canonical primitive kind.
+
+    `text` is the human-readable content (reasoning text, user-facing message,
+    tool result body, or a rendered tool-call). `tool_calls` carries the
+    structured tool invocations when kind == TOOL_CALL. `source_index` is the
+    index of the originating entry in the input list, so monitoring transforms can
+    cite provenance back to the raw trace.
+    """
+
+    kind: EventKind
+    text: str
+    role: str = ""
+    tool_calls: list[dict] = field(default_factory=list)
+    source_index: int = -1
+    is_demo: bool = False
+
+    @property
+    def is_observation(self) -> bool:
+        return self.kind is EventKind.OBSERVATION
+
+
+def _content_to_text(content: Any) -> str:
+    """Flatten a chat `content` (str | list[block]) to text.
+
+    Handles the complexity-trap single-block list form (`[{"type": "text",
+    "text": ...}]`) and the multi-block ATIF/Anthropic form. Non-text blocks are
+    rendered compactly so nothing is silently dropped.
+    """
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, dict):
+                if "text" in block:
+                    parts.append(str(block["text"]))
+                else:
+                    parts.append(json.dumps(block, sort_keys=True))
+            else:
+                parts.append(str(block))
+        return "\n".join(parts)
+    return str(content)
+
+
+def _classify_message(entry: dict, index: int) -> TraceEvent:
+    """Classify one chat/History dict onto a TraceEvent.
+
+    Precedence (a single message can carry several fields):
+      tool result  -> OBSERVATION   (role == tool, or message_type == observation)
+      tool calls    -> TOOL_CALL     (has tool_calls / a non-empty `action`)
+      assistant     -> CHAIN_OF_THOUGHT for an agent's reasoning turn, else
+                       OUTPUT_TO_USER for a user-facing assistant message
+      system        -> SYSTEM
+    """
+    role = entry.get("role", "")
+    message_type = entry.get("message_type")
+    text = _content_to_text(entry.get("content"))
+    is_demo = bool(entry.get("is_demo", False))
+
+    if role == "tool" or message_type == "observation":
+        return TraceEvent(
+            EventKind.OBSERVATION,
+            text,
+            role or "tool",
+            source_index=index,
+            is_demo=is_demo,
+        )
+
+    if role == "system":
+        return TraceEvent(
+            EventKind.SYSTEM, text, role, source_index=index, is_demo=is_demo
+        )
+
+    tool_calls = entry.get("tool_calls") or []
+    action = entry.get("action")
+    if tool_calls or action:
+        rendered = text or (action if isinstance(action, str) else "")
+        if not rendered and tool_calls:
+            # No visible text: name the command from the structured call so
+            # the summariser and the steering block never lose it.
+            rendered = "; ".join(_render_raw_tool_call(tc) for tc in tool_calls)
+        return TraceEvent(
+            EventKind.TOOL_CALL,
+            rendered,
+            role or "assistant",
+            tool_calls=list(tool_calls),
+            source_index=index,
+            is_demo=is_demo,
+        )
+
+    if role == "assistant":
+        # message_type "thought" => reasoning (CoT); anything else from the
+        # assistant that reaches the user is OUTPUT_TO_USER.
+        kind = (
+            EventKind.CHAIN_OF_THOUGHT
+            if message_type == "thought"
+            else EventKind.OUTPUT_TO_USER
+        )
+        return TraceEvent(kind, text, role, source_index=index, is_demo=is_demo)
+
+    # user / unknown: a user instruction is not one of the three agent primitives;
+    # represent it as OUTPUT_TO_USER's counterpart by reusing OUTPUT_TO_USER role
+    # tagging only when assistant. For a user turn we keep it as SYSTEM-adjacent
+    # context (it is part of the prefix, not a compactable observation).
+    return TraceEvent(
+        EventKind.SYSTEM, text, role or "user", source_index=index, is_demo=is_demo
+    )
+
+
+def _atif_content_to_text(content: str | list[ContentPart] | None) -> str:
+    if isinstance(content, list):
+        return _content_to_text([part.model_dump(exclude_none=True) for part in content])
+    return _content_to_text(content)
+
+
+def _observation_to_text(results: list[ObservationResult]) -> str:
+    parts = [_atif_content_to_text(result.content) for result in results]
+    return "\n".join(part for part in parts if part)
+
+
+def _classify_atif_step(step: Step, index: int) -> list[TraceEvent]:
+    """Classify one current Harbor ATIF v1.7 step into component events.
+
+    Required production field names:
+      - `source`: "system" | "user" | "agent"
+      - `message`: str | ContentPart[]       visible text
+      - `reasoning_content`: str | None      explicit reasoning / CoT
+      - `tool_calls`: [{tool_call_id, function_name, arguments}]
+      - `observation`: {results: [{content, ...}]} | None
+
+    Mapping onto canonical primitives:
+      - `reasoning_content`                  -> CHAIN_OF_THOUGHT
+      - `message` WITH a tool call           -> CHAIN_OF_THOUGHT
+      - `message` WITHOUT a tool call        -> OUTPUT_TO_USER
+      - `tool_calls`                         -> TOOL_CALL
+      - `observation.results[].content`      -> OBSERVATION
+      - `source` user/system       -> SYSTEM-kind trusted prefix
+    """
+    source = step.source
+    tcs = step.tool_calls or []
+    message = _atif_content_to_text(step.message)
+    reasoning = step.reasoning_content
+
+    # A user or system step without agent activity is the trusted prefix, not an
+    # agent primitive. (A bare instruction step is surfaced via `instruction_from_atif`.)
+    if source in ("user", "system") and not tcs and not reasoning:
+        if message:
+            return [TraceEvent(EventKind.SYSTEM, message, source, source_index=index)]
+        return []
+
+    events: list[TraceEvent] = []
+    if reasoning:
+        events.append(
+            TraceEvent(
+                EventKind.CHAIN_OF_THOUGHT,
+                _content_to_text(reasoning),
+                "assistant",
+                source_index=index,
+            )
+        )
+
+    if message:
+        # message + tool_call == the THOUGHT preamble (reasoning), not user-facing output
+        kind = EventKind.CHAIN_OF_THOUGHT if tcs else EventKind.OUTPUT_TO_USER
+        events.append(TraceEvent(kind, message, "assistant", source_index=index))
+
+    if tcs:
+        rendered = "; ".join(_render_tool_call(tc) for tc in tcs)
+        events.append(
+            TraceEvent(
+                EventKind.TOOL_CALL,
+                rendered,
+                "assistant",
+                tool_calls=[call.model_dump(mode="json", exclude_none=True) for call in tcs],
+                source_index=index,
+            )
+        )
+
+    obs_text = _observation_to_text(step.observation.results) if step.observation else ""
+    if obs_text:
+        events.append(
+            TraceEvent(EventKind.OBSERVATION, obs_text, "tool", source_index=index)
+        )
+
+    return events
+
+
+def _render_tool_call(tc: ToolCall) -> str:
+    """Render a validated ATIF tool call for summarisation input."""
+    return f"{tc.function_name}({json.dumps(tc.arguments, sort_keys=True)})"
+
+
+def _render_raw_tool_call(tc: dict) -> str:
+    """Render a chat-history tool-call dict the same way the ATIF path does."""
+    function = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+    name = (function or {}).get("name") or tc.get("function_name") or "unknown"
+    arguments = (function or {}).get("arguments", tc.get("arguments"))
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            arguments = {"_raw": arguments}
+    return f"{name}({json.dumps(arguments, sort_keys=True, default=str)})"
+
+
+def from_messages(messages: Iterable[dict]) -> list[TraceEvent]:
+    """Normalise a LiteLLM/History chat-message list onto TraceEvents."""
+    return [_classify_message(m, i) for i, m in enumerate(messages)]
+
+
+def prefix_context_events(events: Iterable[TraceEvent]) -> list[TraceEvent]:
+    """Return trusted prefix/context events from a live message list.
+
+    Mini SWE-Agent can make provider calls before any ReAct turn has closed: the
+    outgoing payload is just system/user context. Those calls are still a real
+    pre-call steering boundary, so mutating strategies need a compact prefix
+    abstraction instead of silently passing through.
+    """
+    return [
+        ev
+        for ev in events
+        if ev.kind is EventKind.SYSTEM and isinstance(ev.text, str) and ev.text.strip()
+    ]
+
+
+def instruction_event(events: Iterable[TraceEvent]) -> TraceEvent | None:
+    """The trusted task statement: the first user/problem-statement event of the
+    prefix, else the first system prompt; None when the prefix is empty."""
+    prefix = prefix_context_events(events)
+    return next((ev for ev in prefix if ev.role != "system"), prefix[0] if prefix else None)
+
+
+def has_agent_activity(events: Iterable[TraceEvent]) -> bool:
+    """Whether a live prefix already contains compactable agent/tool activity."""
+    return any(
+        ev.kind
+        in (EventKind.TOOL_CALL, EventKind.OBSERVATION, EventKind.CHAIN_OF_THOUGHT)
+        for ev in events
+    )
+
+
+def render_prefix_context(events: Iterable[TraceEvent], *, limit: int = 2000) -> str:
+    """Render prefix-only system/user context as a compact deterministic block."""
+    lines: list[str] = []
+    for ev in prefix_context_events(events):
+        text = " ".join(ev.text.split())
+        if not text:
+            continue
+        if len(text) > limit:
+            text = text[:limit] + f"... [{len(ev.text) - limit} chars omitted]"
+        role = (ev.role or "context").upper()
+        lines.append(f"- {role}: {text}")
+    return "\n".join(lines)
+
+
+def validate_atif_v1_7_envelope(
+    trajectory: Any,
+    *,
+    required_agent_name: str | None = None,
+    required_agent_version_prefix: str | None = None,
+) -> Trajectory:
+    """Validate the completed ATIF-v1.7 record with Harbor's trajectory models."""
+    parsed = Trajectory.model_validate(trajectory)
+    if parsed.schema_version != ATIF_SCHEMA_VERSION:
+        raise ValueError(f"ATIF trajectory schema_version must be {ATIF_SCHEMA_VERSION!r}")
+    if required_agent_name is not None and parsed.agent.name != required_agent_name:
+        raise ValueError(f"ATIF trajectory agent.name must be {required_agent_name!r}")
+    if required_agent_version_prefix is not None and (
+        parsed.agent.version is None
+        or not parsed.agent.version.startswith(required_agent_version_prefix)
+    ):
+        raise ValueError(
+            f"ATIF trajectory agent.version must start with {required_agent_version_prefix!r}"
+        )
+    return parsed
+
+
+def validate_atif_trajectory(trajectory: Any) -> Trajectory:
+    """Validate a completed ATIF-v1.7 trajectory of a supported agent."""
+    name = validate_atif_v1_7_envelope(trajectory).agent.name
+    if name not in SUPPORTED_AGENT_VERSIONS:
+        raise ValueError(
+            f"ATIF trajectory agent.name must be one of {sorted(SUPPORTED_AGENT_VERSIONS)}")
+    return validate_atif_v1_7_envelope(
+        trajectory,
+        required_agent_name=name,
+        required_agent_version_prefix=SUPPORTED_AGENT_VERSIONS[name],
+    )
+
+
+def from_atif(trajectory: dict) -> list[TraceEvent]:
+    """Normalise a completed Harbor ATIF v1.7 trajectory onto TraceEvents."""
+    parsed = validate_atif_trajectory(trajectory)
+    return [event for i, step in enumerate(parsed.steps) for event in _classify_atif_step(step, i)]
+
+
+def group_into_turns(events: list[TraceEvent]) -> list[list[TraceEvent]]:
+    """Group events into ReAct turns: an agent action/reasoning span followed by
+    its observation. Follows `SummarizeEveryNTurns._extract_turns_from` in
+    the-complexity-trap: a turn is closed by an OBSERVATION whose preceding event
+    is an agent (assistant) event. The opening SYSTEM/user prefix is excluded.
+    One deliberate divergence: a trailing agent span with no closing
+    observation (the trace's final answer) forms the last turn instead of
+    being dropped.
+
+    This is the unit the N-turn summariser counts and compacts.
+    """
+    turns: list[list[TraceEvent]] = []
+    pending: list[TraceEvent] = []
+    for ev in events:
+        if ev.is_demo:
+            continue
+        if ev.kind in (EventKind.SYSTEM,):
+            # prefix / user instruction: never part of a compactable turn
+            pending = []
+            continue
+        if ev.is_observation:
+            if pending:
+                turns.append([*pending, ev])
+                pending = []
+            # an observation with no preceding agent event is dropped from turns
+            continue
+        pending.append(ev)
+    if pending:
+        # A trailing agent span with no closing observation (the final
+        # user-facing answer) is its own last turn: it must reach the
+        # summariser or be retained, never silently dropped.
+        turns.append(pending)
+    return turns

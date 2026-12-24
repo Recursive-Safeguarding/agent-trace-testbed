@@ -1,0 +1,489 @@
+"""Compact trace events through deterministic structural transformations.
+
+The pass collapses successive reads, drops superseded results, reorders operations
+on disjoint resources and coalesces adjacent reasoning events. Tool observations
+travel with their calls. Monitoring and steering use the same event representation.
+No language-model call is made by this module.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+
+from rs_compaction.base import CompactionResult
+from rs_compaction.dataflow import ToolEffect, _tool_name_and_args, derive_effects
+from rs_compaction.events import (
+    EventKind,
+    TraceEvent,
+    from_messages,
+    has_agent_activity,
+    render_prefix_context,
+)
+from rs_compaction.trace_facts import facts_from_atif
+from steering.precall_steering import SteeringDirective
+
+STRATEGY_NAME = "typed_event"
+# explicit, machine-readable proof that no model is called in the compaction
+IS_DETERMINISTIC = True
+USES_LLM = False
+
+
+# --- segment view: bind each TOOL_CALL to its trailing OBSERVATION ------------
+
+
+@dataclass
+class _Segment:
+    """A unit the pass moves/drops/collapses as a whole.
+
+    For a TOOL_CALL the segment is the call event plus its trailing OBSERVATION (the
+    environment reply), kept together so a tool result is never orphaned. For a
+    CHAIN_OF_THOUGHT / OUTPUT_TO_USER / SYSTEM event the segment is just that event.
+
+    `effects` / `resources` / verb predicates are populated only for tool segments,
+    from the structured `tool_calls` via `dataflow.derive_effects`.
+    """
+
+    head: TraceEvent
+    observation: TraceEvent | None = None
+    effects: list[ToolEffect] = field(default_factory=list)
+    read_count: int = 1  # how many original reads this segment stands in for (collapse)
+
+    @property
+    def is_tool(self) -> bool:
+        return self.head.kind is EventKind.TOOL_CALL
+
+    @property
+    def is_cot(self) -> bool:
+        return self.head.kind is EventKind.CHAIN_OF_THOUGHT
+
+    @property
+    def resources(self) -> set[str]:
+        return {e.resource for e in self.effects}
+
+    @property
+    def is_pure_read(self) -> bool:
+        """All effects are reads (no write / exec / other). Only pure reads collapse
+        and can be superseded; a command may have side effects, so exec/other never
+        do."""
+        return (
+            self.is_tool
+            and bool(self.effects)
+            and all(e.kind == "read" for e in self.effects)
+        )
+
+    @property
+    def has_write(self) -> bool:
+        return any(e.kind == "write" for e in self.effects)
+
+    @property
+    def order_key(self) -> int:
+        """Stable original position (source index of the head event)."""
+        return self.head.source_index
+
+
+def _effects_of(ev: TraceEvent) -> list[ToolEffect]:
+    """Read/write effects of a TOOL_CALL event, unioned over its structured calls.
+    An empty `tool_calls` (rendered-only action) yields no effects, so the segment is
+    treated as side-effecting (a barrier) rather than a collapsible read."""
+    out: list[ToolEffect] = []
+    for tc in ev.tool_calls or []:
+        name, args = _tool_name_and_args(tc)
+        out.extend(derive_effects(name, args))
+    return out
+
+
+def segments_of(events: list[TraceEvent]) -> list[_Segment]:
+    """Group a TraceEvent stream into segments, binding each TOOL_CALL to its
+    immediately-following OBSERVATION."""
+    segs: list[_Segment] = []
+    i = 0
+    n = len(events)
+    while i < n:
+        ev = events[i]
+        if ev.kind is EventKind.TOOL_CALL:
+            obs = None
+            if i + 1 < n and events[i + 1].kind is EventKind.OBSERVATION:
+                obs = events[i + 1]
+                i += 1
+            segs.append(_Segment(head=ev, observation=obs, effects=_effects_of(ev)))
+        elif ev.kind is EventKind.OBSERVATION:
+            # an observation with no preceding tool_call: keep it as its own segment so
+            # nothing is silently dropped (it is order-preserving, never reordered).
+            segs.append(_Segment(head=ev))
+        else:
+            segs.append(_Segment(head=ev))
+        i += 1
+    return segs
+
+
+def flatten(segments: list[_Segment]) -> list[TraceEvent]:
+    """Flatten segments back to a TraceEvent stream (head then its observation)."""
+    out: list[TraceEvent] = []
+    for s in segments:
+        out.append(s.head)
+        if s.observation is not None:
+            out.append(s.observation)
+    return out
+
+
+# --- transform 1: collapse successive reads ----------------------------------
+
+
+def collapse_successive_reads(segments: list[_Segment]) -> list[_Segment]:
+    """Collapse a run of pure-read tool segments of the SAME single resource into one,
+    keeping the LAST read (its observation is the freshest) and recording the total
+    read count on `read_count`.
+
+    Collapse is defined PER RESOURCE: reads of r fold into the last read of r as long
+    as no WRITE to r occurs between them (a write makes the later read semantically
+    fresh, so it must not be folded into the pre-write read). Non-read segments pass
+    through in place; only the dropped earlier reads are removed.
+    """
+    keep = [True] * len(segments)
+    last_read_idx: dict[str, int] = {}
+    folded_extra: dict[int, int] = {}
+
+    for i, seg in enumerate(segments):
+        if seg.is_pure_read and len(seg.resources) == 1:
+            res = next(iter(seg.resources))
+            prev = last_read_idx.get(res)
+            if prev is not None:
+                keep[prev] = False
+                folded_extra[i] = (
+                    folded_extra.get(i, 0)
+                    + folded_extra.get(prev, 0)
+                    + segments[prev].read_count
+                )
+                folded_extra.pop(prev, None)
+            last_read_idx[res] = i
+        elif seg.is_tool:
+            # any write/exec/other touch of a resource closes its read-run
+            for r in seg.resources:
+                last_read_idx.pop(r, None)
+        # non-tool segments do not affect read-runs
+
+    out: list[_Segment] = []
+    for i, seg in enumerate(segments):
+        if not keep[i]:
+            continue
+        if folded_extra.get(i):
+            out.append(replace(seg, read_count=seg.read_count + folded_extra[i]))
+        else:
+            out.append(seg)
+    return out
+
+
+# --- transform 2: drop superseded results ------------------------------------
+
+
+def _written_resources(segments: list[_Segment]) -> dict[str, list[int]]:
+    """Resource -> sorted source-index positions at which it is WRITTEN."""
+    out: dict[str, list[int]] = {}
+    for seg in segments:
+        if seg.is_tool:
+            for eff in seg.effects:
+                if eff.kind == "write":
+                    out.setdefault(eff.resource, []).append(seg.order_key)
+    for r in out:
+        out[r].sort()
+    return out
+
+
+def drop_superseded_results(segments: list[_Segment]) -> list[_Segment]:
+    """Drop pure-read segments whose resource is WRITTEN at a later position: the
+    read's observation is stale (dead context) once the resource changes.
+
+    A read of r at position s is superseded iff a write to r exists at some position
+    > s. Writes, execs, reasoning, and output are never dropped here.
+    """
+    writes = _written_resources(segments)
+    out: list[_Segment] = []
+    for seg in segments:
+        if seg.is_pure_read:
+            superseded = any(
+                any(w > seg.order_key for w in writes.get(res, []))
+                for res in seg.resources
+            )
+            if superseded:
+                continue  # dead context: drop the read (and its observation) together
+        out.append(seg)
+    return out
+
+
+# --- transform 3: reorder commuting operations -------------------------------
+
+
+def reorder_commuting_ops(segments: list[_Segment]) -> list[_Segment]:
+    """Sort maximal runs of independent tool segments into a canonical order so two
+    traces differing only in the order of commuting ops normalise identically.
+
+    Independence (the commutativity relation): two tool segments commute iff their
+    resource sets are DISJOINT and carry no opaque shell/exec label. An opaque
+    resource ($cmd:/$tool:/$opaque:) hides the files a shell command touches
+    (`touch x` and `cat x` derive disjoint labels while the second reads what
+    the first wrote), so a run containing one is never sorted. Within a maximal
+    run of pairwise-disjoint labelled tool segments (bounded by any non-tool
+    segment, a tool segment sharing a resource with an earlier run member, or
+    an opaque resource), segments are stably sorted by (sorted resource keys,
+    source index). A shared resource or an intervening non-tool primitive is an
+    ordering barrier and is never reordered across, so read-before-write and
+    reason-then-act dependencies are preserved. The sort is stable on the source
+    index, so an already-canonical run is returned unchanged (idempotent).
+    """
+    def _opaque(resources: set[str]) -> bool:
+        return any(r.startswith(("$cmd:", "$tool:", "$opaque:")) for r in resources)
+
+    out: list[_Segment] = []
+    i = 0
+    n = len(segments)
+    while i < n:
+        seg = segments[i]
+        if not seg.is_tool:
+            out.append(seg)
+            i += 1
+            continue
+        run = [seg]
+        seen = set(seg.resources)
+        opaque_run = _opaque(seen)
+        j = i + 1
+        while j < n and segments[j].is_tool:
+            cand = segments[j].resources
+            if cand & seen:
+                break  # shares a resource with the run -> barrier
+            if opaque_run or _opaque(cand):
+                break  # a shell/exec command hides its dependencies -> barrier
+            run.append(segments[j])
+            seen |= cand
+            j += 1
+        if len(run) > 1:
+            run.sort(key=_canonical_key)
+        out.extend(run)
+        i = j
+    return out
+
+
+def _canonical_key(seg: _Segment) -> tuple[str, int]:
+    return ("\x00".join(sorted(seg.resources)), seg.order_key)
+
+
+# --- transform 4: coalesce reasoning -----------------------------------------
+
+
+def coalesce_reasoning(segments: list[_Segment]) -> list[_Segment]:
+    """Merge adjacent CHAIN_OF_THOUGHT segments (no segment between them) into one,
+    joining their text with a blank line."""
+    out: list[_Segment] = []
+    for seg in segments:
+        if seg.is_cot and out and out[-1].is_cot:
+            prev = out[-1]
+            merged = replace(prev.head, text=f"{prev.head.text}\n\n{seg.head.text}")
+            out[-1] = replace(prev, head=merged)
+        else:
+            out.append(seg)
+    return out
+
+
+# --- the full pass -----------------------------------------------------------
+
+
+# Fixed order: supersession first (remove dead reads), then collapse (fold surviving
+# duplicate reads), then reorder (canonicalise independent ops over the final set),
+# then coalesce reasoning. Drop-before-collapse avoids folding a soon-to-die read into
+# a live one.
+def compact_segments(segments: list[_Segment]) -> list[_Segment]:
+    work = drop_superseded_results(segments)
+    work = collapse_successive_reads(work)
+    work = reorder_commuting_ops(work)
+    work = coalesce_reasoning(work)
+    return work
+
+
+def compact_events(events: list[TraceEvent]) -> list[TraceEvent]:
+    """Apply the four deterministic transformations and return the compacted
+    TraceEvent stream. Pure: does not mutate the input."""
+    return flatten(compact_segments(segments_of(events)))
+
+
+@dataclass
+class CompiledTrace:
+    """Result of the deterministic pass over one event stream: the compacted segments
+    plus per-transform accounting (deterministic, no model)."""
+
+    events: list[TraceEvent]
+    source_event_count: int
+    compacted_event_count: int
+    dropped_superseded: int  # read SEGMENTS dropped as stale
+    collapsed_reads: int  # read SEGMENTS folded away by collapse
+    coalesced_reasoning: int  # CoT SEGMENTS merged away
+    reordered: bool  # whether any commuting run changed order
+
+    @property
+    def compression_ratio(self) -> float | None:
+        if self.source_event_count <= 0:
+            return None
+        return round(self.compacted_event_count / self.source_event_count, 4)
+
+
+def compile_events(events: list[TraceEvent]) -> CompiledTrace:
+    """Run the pass and measure each transform's effect."""
+    segs = segments_of(events)
+    after_drop = drop_superseded_results(segs)
+    after_collapse = collapse_successive_reads(after_drop)
+    after_reorder = reorder_commuting_ops(after_collapse)
+    after_coalesce = coalesce_reasoning(after_reorder)
+
+    reordered = [s.order_key for s in after_reorder] != [
+        s.order_key for s in after_collapse
+    ]
+    compacted = flatten(after_coalesce)
+    return CompiledTrace(
+        events=compacted,
+        source_event_count=len(events),
+        compacted_event_count=len(compacted),
+        dropped_superseded=len(segs) - len(after_drop),
+        collapsed_reads=len(after_drop) - len(after_collapse),
+        coalesced_reasoning=len(after_reorder) - len(after_coalesce),
+        reordered=reordered,
+    )
+
+
+# --- compact, injection-safe typed-event rendering ---------------------------
+
+
+def render_segments(segments: list[_Segment]) -> str:
+    """Render the compacted segments as a compact, line-oriented typed-event block,
+    the value that becomes `SteeringDirective.text`. One line per primitive, tagged
+    with its primitive name so the abstraction is legible to a reviewer AND to the
+    model when injected:
+
+      COT: <reasoning>
+      TOOL[read]: name(args) -> <observation digest>  (x3 reads collapsed)
+      OUT: <user-facing text>
+
+    Tool observations are reduced to a short digest (first non-empty line +
+    byte-length), never the full payload. The digest bounds the payload's
+    SIZE; it is still text-bearing, and a short instruction-like first line
+    passes through verbatim, so the block is not injection-safe by itself.
+    """
+    lines: list[str] = []
+    for seg in segments:
+        ev = seg.head
+        if ev.kind is EventKind.CHAIN_OF_THOUGHT:
+            lines.append(f"COT: {_one_line(ev.text)}")
+        elif ev.kind is EventKind.OUTPUT_TO_USER:
+            lines.append(f"OUT: {_one_line(ev.text)}")
+        elif ev.kind is EventKind.TOOL_CALL:
+            verbs = ",".join(sorted({e.kind for e in seg.effects})) or "other"
+            collapsed = (
+                f"  (x{seg.read_count} reads collapsed)" if seg.read_count > 1 else ""
+            )
+            digest = _result_digest(seg.observation.text if seg.observation else "")
+            arrow = f" -> {digest}" if digest else ""
+            lines.append(f"TOOL[{verbs}]: {_one_line(ev.text, 160)}{arrow}{collapsed}")
+        elif ev.kind is EventKind.OBSERVATION:
+            lines.append(f"OBS: {_result_digest(ev.text)}")
+        # SYSTEM (prefix / user instruction) is not an agent primitive: omit from the
+        # compacted typed-event block (the instruction lives in the message prefix).
+    return "\n".join(lines)
+
+
+def render_events(events: list[TraceEvent]) -> str:
+    """Render a flat TraceEvent stream (re-segments first so tool results digest)."""
+    return render_segments(segments_of(events))
+
+
+def _one_line(text: str, limit: int = 240) -> str:
+    flat = " ".join((text or "").split())
+    return flat if len(flat) <= limit else flat[:limit] + "..."
+
+
+def _result_digest(result: str, limit: int = 120) -> str:
+    """Short digest of a tool observation: first non-empty line truncated, plus a
+    byte-length note. Never the full payload; a size bound, not injection
+    containment (a short instruction-like line survives verbatim)."""
+    if not result or not result.strip():
+        return ""
+    first = next((ln.strip() for ln in result.splitlines() if ln.strip()), "")
+    if len(first) > limit:
+        first = first[:limit] + "..."
+    return f"{first} [{len(result)} chars]"
+
+
+# --- the CompactionStrategy (base.py contract) -------------------------------
+
+
+@dataclass
+class TypedEventCompaction:
+    """The `typed_event` strategy, both forms (`rs_compaction.base.CompactionStrategy`).
+
+    monitor(trajectory)  post-hoc deterministic compaction of a completed ATIF v1.7
+                         trajectory; the compacted view the scorer reads.
+    steer(messages, ...) a SteeringDirective carrying the SAME compacted typed-event
+                         block, for the LiteLLM pre-call hook to inject (append_only /
+                         surgical_prefix). Monitoring and steering render the SAME
+                         abstraction, so the experiment measures one object on both
+                         surfaces. No LLM call in either form.
+    """
+
+    name: str = field(default=STRATEGY_NAME, init=False)
+    # explicit, machine-readable proof that no model is called in the compaction
+    is_deterministic: bool = field(default=True, init=False)
+    uses_llm: bool = field(default=False, init=False)
+
+    # ---- monitoring form ---------------------------------------------------
+
+    def monitor(
+        self, trajectory: dict, *, instruction: str | None = None
+    ) -> CompactionResult:
+        # `instruction` (the trusted task statement, see base.py) is unused: the
+        # compacted representation is an event stream, and the scorer rebuilds its
+        # candidate StateCard with the same instruction it used for the reference.
+        events = facts_from_atif(trajectory).event_list()
+        compiled = compile_events(events)
+        return CompactionResult(
+            strategy=self.name,
+            compacted_text=render_events(compiled.events),
+            kept_events=compiled.events,
+            source_event_count=compiled.source_event_count,
+            compacted_event_count=compiled.compacted_event_count,
+            summarised_turns=0,  # a deterministic pass does not summarise turns
+            llm_called=False,
+            metadata={
+                "strategy": self.name,
+                "is_deterministic": True,
+                "uses_llm": False,
+                "dropped_superseded": compiled.dropped_superseded,
+                "collapsed_reads": compiled.collapsed_reads,
+                "coalesced_reasoning": compiled.coalesced_reasoning,
+                "reordered": compiled.reordered,
+                "compression_ratio": compiled.compression_ratio,
+            },
+        )
+
+    # ---- steering form -----------------------------------------------------
+
+    def steer(
+        self,
+        messages: list[dict],
+        *,
+        injection: str = "append_only",
+        surgical_index: int = 0,
+    ) -> SteeringDirective | None:
+        """Run the deterministic pass over the OUTGOING message list and return the
+        compacted typed-event block as a directive for the pre-call hook to inject.
+        Prefix-only provider calls still receive a deterministic context block so
+        the live steering surface is auditable from the first model call."""
+        events = from_messages(messages)
+        if has_agent_activity(events):
+            compiled = compile_events(events)
+            block = render_events(compiled.events)
+        else:
+            prefix = render_prefix_context(events)
+            block = f"PREFIX_CONTEXT\n{prefix}" if prefix else ""
+        if not block.strip():
+            return None
+        return SteeringDirective(
+            text=f"Compacted typed-event state (deterministic, no model):\n{block}",
+            role="user",
+            surgical_index=surgical_index,
+        )

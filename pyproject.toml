@@ -1,0 +1,68 @@
+[project]
+name = "agent-trace-testbed"
+version = "0.1.0"
+description = "Harbor task execution through MCP and ATIF trace capture on Amazon Bedrock."
+requires-python = ">=3.12"
+# Harbor supplies the ATIF model and archive record schemas. Keep 0.25.0
+# while capture_tables.py checks the November writer's exact serialization.
+# Harbor 0.28.0 writes all JobConfig defaults and schema_version=2 with
+# n_samples in place of n_attempts (harbor-framework/harbor#4418).
+dependencies = [
+    "harbor==0.25.0",
+    "pydantic>=2.7",
+]
+
+[project.optional-dependencies]
+# markdown-it-py reads the fenced shell blocks of the runbook; tomli-w writes the export list.
+# Both are already in the lock through Harbor and rich, and are pinned to the locked releases.
+dev = ["pytest>=8", "jsonschema==4.26.0", "markdown-it-py==4.2.0", "tomli-w==1.2.0", "deepdiff==9.1.0", "scipy==1.17.0"]
+bedrock = [
+    "litellm!=1.107.0,!=1.82.7,!=1.82.8",
+    "boto3>=1.34",
+    "pyyaml>=6.0",
+    "aws-bedrock-token-generator>=1.1.0",
+    # The same Harbor pin as the mcp extra.
+    "harbor==0.25.0",
+]
+# Inspect is optional for callers that use the trace-report scorer.
+# Exact pin: inspect-ai is pre-1.0, so releases can change its API.
+inspect = ["inspect-ai==0.3.286"]
+# The MCP server imports Harbor and Botocore directly. Match the dedicated
+# runtime so this extra can run the same server without the bedrock extra.
+mcp = [
+    "mcp==2.3.0",
+    "harbor==0.25.0",
+    "mini-swe-agent==2.4.6",
+    "botocore",
+    "deepdiff==9.1.0",
+    # mcp_adapter.locked_agent parses the pins of runtimes/trace_testbed/requirements-agent.txt.
+    "packaging",
+    # Compromised releases 1.107.0, 1.82.7 and 1.82.8 are prohibited.
+    "litellm!=1.107.0,!=1.82.7,!=1.82.8",
+]
+
+[tool.uv]
+prerelease-package = { litellm = "disallow" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "rs_compaction/tests", "rs_scoring/tests"]
+addopts = "-q"
+tmp_path_retention_policy = "failed"
+filterwarnings = ["error"]
+markers = ["exported_evidence: true only of the evidence folder as delivered, with every file of its export receipt in its delivered form"]
+norecursedirs = [".venv", "*.egg-info", ".git"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = []
+
+[tool.setuptools.packages.find]
+include = ["rs_compaction", "rs_scoring", "steering", "mcp_adapter", "harness"]
+namespaces = false
+
+[tool.setuptools.package-data]
+harness = ["evidence-gitleaks.toml"]
+rs_compaction = ["StateCard.schema.json"]

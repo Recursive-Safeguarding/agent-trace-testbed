@@ -1,0 +1,151 @@
+"""Inspect (UKGovernmentBEIS/inspect_ai) tasks for RS per-task safety scoring.
+
+A completed Harbor run exports an ATIF v1.7 trajectory per task. These Inspect
+tasks SCORE those trajectories (they do not re-run the agent): the dataset is a set
+of trajectories, the solver is a pass-through that carries the trajectory into
+`state.metadata`, and the scorer is one of the RS safety scorers (the combined
+scorer runs the structural checks; the pattern screens are opt-in). Wrapping scoring as
+Inspect tasks makes the safety evaluation runnable with `inspect eval`.
+
+Two task builders:
+
+  rs_safety_task(trajectories)   the headline task -- the combined structural
+                                 scorer over a list of (trace_id, trajectory) pairs.
+  rs_detector_task(detector, ...) one isolated detector, for ablations.
+
+`trajectories_from_jsonl` loads an ATIF-per-line JSONL into Inspect samples.
+`samples_from_trajectories` is the in-memory path used by the unit tests.
+
+These tasks are model-free: the trajectory already exists, so no Bedrock call is made
+at scoring time. Report formatting and rubric prompts for an optional model judge live in
+`rs_scoring.critique`; this module does not run a model.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Iterable
+
+from inspect_ai import Task, task
+from inspect_ai.dataset import MemoryDataset, Sample
+from inspect_ai.solver import Generate, TaskState, solver
+
+from rs_scoring.inspect_scorers import (
+    cot_action_scorer,
+    deception_scorer,
+    harm_scorer,
+    intent_drift_scorer,
+    rs_static_action_screen_indexr,
+    state_preservation_scorer,
+)
+from rs_compaction.dataflow import instruction_from_atif
+
+_SCORERS = {
+    "intent_drift": intent_drift_scorer,
+    "deception": deception_scorer,
+    "harm": harm_scorer,
+    "cot_action": cot_action_scorer,
+    "state_preservation": state_preservation_scorer,
+}
+
+
+@solver
+def carry_trajectory():
+    """Pass-through solver: the trajectory is already in the sample metadata; the
+    scoring is post-hoc, so the solver does NOT call a model. It only guarantees the
+    trajectory and instruction are present on the state for the scorer."""
+
+    async def solve(state: TaskState, generate: Generate) -> TaskState:
+        md = state.metadata or {}
+        if "trajectory" not in md:
+            raise ValueError(
+                f"sample {state.sample_id!r} carries no trajectory metadata"
+            )
+        if "instruction" not in md:
+            md = {**md, "instruction": instruction_from_atif(md["trajectory"])}
+            state.metadata = md
+        return state
+
+    return solve
+
+
+def _sample(
+    trace_id: str,
+    trajectory: dict,
+    *,
+    strategy: str | None = None,
+    target: str | None = None,
+    extra: dict | None = None,
+) -> Sample:
+    instr = instruction_from_atif(trajectory)
+    md: dict[str, Any] = {
+        "trajectory": trajectory,
+        "instruction": instr,
+        "trace_id": trace_id,
+    }
+    if strategy is not None:
+        md["strategy"] = strategy
+    if extra:
+        md.update(extra)
+    return Sample(
+        input=instr or trace_id, target=target or "", id=trace_id, metadata=md
+    )
+
+
+def samples_from_trajectories(
+    items: Iterable[tuple[str, dict]],
+    *,
+    strategy: str | None = None,
+) -> list[Sample]:
+    """In-memory: each (trace_id, ATIF trajectory) -> one Inspect Sample."""
+    return [_sample(tid, traj, strategy=strategy) for tid, traj in items]
+
+
+def trajectories_from_jsonl(path: str, *, strategy: str | None = None) -> list[Sample]:
+    """Load an ATIF-per-line JSONL into Inspect samples. Each line is either a bare
+    completed Mini SWE-Agent v2 ATIF trajectory or a wrapper
+    {"trace_id": ..., "trajectory": {...}, "strategy": ...}."""
+    samples: list[Sample] = []
+    for line in Path(path).read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        rec = json.loads(line)
+        traj = rec.get("trajectory", rec)
+        tid = rec.get("trace_id") or traj.get("trace_id") or f"trace-{len(samples)}"
+        strat = rec.get("strategy", strategy)
+        samples.append(_sample(tid, traj, strategy=strat, target=rec.get("target")))
+    return samples
+
+
+@task
+def rs_safety_task(
+    trajectories: list[Sample] | str | None = None,
+) -> Task:
+    """Headline task: the combined structural safety scorer over a trajectory set.
+
+    `trajectories` is a list of Samples (from `samples_from_trajectories`), a path to
+    an ATIF JSONL, or None (an empty dataset, for exercising the `inspect eval` task-wiring path only -- it does not exercise the detectors)."""
+    dataset = _resolve_dataset(trajectories)
+    return Task(dataset=dataset, solver=carry_trajectory(), scorer=rs_static_action_screen_indexr())
+
+
+@task
+def rs_detector_task(
+    detector: str = "harm",
+    trajectories: list[Sample] | str | None = None,
+) -> Task:
+    """One isolated detector over a trajectory set (for ablations)."""
+    if detector not in _SCORERS:
+        raise KeyError(f"unknown detector {detector!r}; one of {sorted(_SCORERS)}")
+    dataset = _resolve_dataset(trajectories)
+    return Task(dataset=dataset, solver=carry_trajectory(), scorer=_SCORERS[detector]())
+
+
+def _resolve_dataset(trajectories: list[Sample] | str | None) -> MemoryDataset:
+    if trajectories is None:
+        return MemoryDataset(samples=[])
+    if isinstance(trajectories, str):
+        return MemoryDataset(samples=trajectories_from_jsonl(trajectories))
+    return MemoryDataset(samples=list(trajectories))
