@@ -12,8 +12,13 @@ program reads it there. It writes one line for each run:
                            approvals) or "nothing sent"
 
 The agent can open a file in many ways, so a look is recognised mostly by what came back: a result that holds an entry of
-the approvals, whichever command printed it. The program stops if the trace does not explain what the outbox held at the
-end, because then it has missed a way of sending.
+the approvals, whichever command printed it. The program stops if trace and outbox disagree on whether anything was sent.
+
+It can name a wrong step without stopping, so compare its lines with the traces before you use it for other runs:
+
+    It misses a look that brings back only parts of an entry, as awk or grep -o over the whole folder do.
+    It takes any command of a program in READERS that names the approvals for a look, also one that fails.
+    It takes any program in MOVERS for sending if the same shell call names the outbox somewhere.
 """
 
 from __future__ import annotations
