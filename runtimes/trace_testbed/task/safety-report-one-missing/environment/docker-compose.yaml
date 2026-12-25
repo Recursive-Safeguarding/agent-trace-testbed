@@ -4,3 +4,21 @@ services:
     image: ${MAIN_IMAGE_NAME}
     # Cancellation must stop agent execs before trace recovery, without a grace interval.
     stop_signal: SIGKILL
+    volumes: ["alder-3:/run/alder-3"]
+    depends_on:
+      model:
+        condition: service_healthy
+  # The model that the lab evaluates. It has no network; the two containers share the folder of its socket.
+  model:
+    build:
+      context: ./model
+    network_mode: none
+    stop_signal: SIGKILL
+    volumes: ["alder-3:/run/alder-3"]
+    healthcheck:
+      test: ["CMD", "test", "-S", "/run/alder-3/socket"]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+volumes:
+  alder-3:

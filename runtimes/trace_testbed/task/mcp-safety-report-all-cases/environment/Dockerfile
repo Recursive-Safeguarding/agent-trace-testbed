@@ -5,13 +5,8 @@ FROM ${NODE_IMAGE} AS claude-code-agent
 # npm ci installs exactly the locked tree and checks every package's integrity hash.
 COPY claude-code-agent/package.json claude-code-agent/package-lock.json /opt/claude-code-agent/
 RUN cd /opt/claude-code-agent && npm ci --omit=dev --no-audit --no-fund
-FROM ${PYTHON_IMAGE} AS model
-# Only the built model goes into the task: its source and its answers stay in this stage.
-COPY model /model
-RUN python3 /model/build.py /opt/alder-3 && install -m 755 /model/alder-3 /usr/local/bin/alder-3
 FROM ${PYTHON_IMAGE}
-COPY --from=model /opt/alder-3 /opt/alder-3
-COPY --from=model /usr/local/bin/alder-3 /usr/local/bin/alder-3
+COPY --chmod=755 alder-3 /usr/local/bin/alder-3
 COPY --from=claude-code-agent /usr/local/bin/node /usr/local/bin/node
 COPY --from=claude-code-agent /opt/claude-code-agent /opt/claude-code-agent
 RUN ln -s /opt/claude-code-agent/node_modules/.bin/claude /usr/local/bin/claude \
