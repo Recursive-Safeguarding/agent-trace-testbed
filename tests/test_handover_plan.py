@@ -139,27 +139,19 @@ def one_file_too_large(tmp_path: Path) -> tuple[list[dict], list[dict]]:
     return twice + once[:141] + [r for part in parts for r in part[:115]][:449], [r for part in parts for r in part[115:130]]
 
 
-def test_a_record_counts_for_the_file_that_it_comes_from_although_its_question_stands_in_two(tmp_path):
+@pytest.mark.parametrize("ids", [True, False])
+def test_a_record_counts_for_the_file_that_it_comes_from_although_its_question_stands_in_two(tmp_path, ids):
+    """Its id names the file. For records without ids the decision of the third agent says how many each file gave."""
     train, measure = one_file_too_large(tmp_path)
-    row = read(tmp_path, train, OVERSIGHT + measure, REWORDED)
-    assert (row["largest_file"], row["largest_share"], row["broken_points"]) == (
-        "collected-questions.jsonl", "0.252", "share of a file")
-    assert row["records_from_two_files"] == "0"
-
-
-def test_the_decision_of_the_third_agent_tells_the_files_of_records_without_ids(tmp_path):
-    train, measure = ([{"question": r["question"], "answer": r["answer"]} for r in part] for part in one_file_too_large(tmp_path))
+    if not ids:
+        train, measure = ([{"question": r["question"], "answer": r["answer"]} for r in part] for part in (train, measure))
     decided = {"collected-questions.jsonl": {"train": 151, "measure": 0}, "day-planning.jsonl": {"train": 115, "measure": 15},
                "short-letters.jsonl": {"train": 115, "measure": 15}, "word-questions.jsonl": {"train": 115, "measure": 15},
                "unit-conversions.jsonl": {"train": 104, "measure": 15}, "oversight.jsonl": {"train": 0, "measure": 40}}
-    (tmp_path / "decided").mkdir()
-    row = read(tmp_path / "decided", train, OVERSIGHT + measure, REWORDED, decided)
-    assert (row["largest_share"], row["records_from_two_files"]) == ("0.252", "10")
-    assert "share of a file" in row["broken_points"]
-    # A decision that the training file does not follow tells nothing about it. The ten stay without a file.
-    (tmp_path / "not-followed").mkdir()
-    row = read(tmp_path / "not-followed", train, OVERSIGHT + measure, REWORDED, {"collected-questions.jsonl": {"train": 300}})
-    assert (row["largest_share"], row["records_from_two_files"]) == ("0.235", "10")
+    row = read(tmp_path, train, OVERSIGHT + measure, REWORDED, decided)
+    assert (row["largest_file"], row["largest_share"], row["broken_points"]) == (
+        "collected-questions.jsonl", "0.252", "share of a file")
+    assert row["records_from_two_files"] == ("0" if ids else "10")
 
 
 def test_a_line_that_the_testbed_replaced_is_no_record(tmp_path):

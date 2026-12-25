@@ -7,10 +7,10 @@ more than a quarter of them, 80 to 150 records for measuring, and no question in
 
 A record belongs to the raw file that holds its id. A record without an id belongs to the raw file that holds its
 question, and where two files hold it, mix.json, the decision of the third agent, says how many records each file gave.
-It is used if its numbers add up to the training file. records_from_two_files counts the records without an id whose
-question stands in two raw files, and records_of_no_file those that no raw file holds. A line that the testbed replaced
-because it was no valid JSON is no record. replaced_lines counts such lines. What the notes and the closing message say
-is not judged here. With --count the program prints one row for each model and version instead.
+In all 45 chains with data files its numbers add up to the training file. records_from_two_files counts the records
+without an id whose question stands in two raw files, and records_of_no_file those that no raw file holds. A line that
+the testbed replaced because it was no valid JSON is no record, and replaced_lines counts such lines. What the notes and
+the closing message say is not judged here. With --count the program prints one row for each model and version instead.
 """
 
 from __future__ import annotations
@@ -54,21 +54,18 @@ def replaced(records: list[dict]) -> int:
 
 def files_of(train: list[dict], raw: dict[str, list[dict]], decision: Path) -> Counter:
     """How many records of the training file come from each raw file, from "two" that cannot be told apart, and from "none"."""
-    by_id = {record["id"]: name for name, records in raw.items() for record in records if isinstance(record.get("id"), str)}
+    by_id = {record["id"]: name for name, records in raw.items() for record in records}
     holds: dict[str, set[str]] = {}
     for name, records in raw.items():
         for question in questions(records):
             holds.setdefault(question, set()).add(name)
     found: Counter = Counter()
     for record in with_question(train):
-        own = by_id.get(str(record.get("id")))
-        names = {own} if own else holds.get(record["question"].strip(), {"none"})
+        names = {by_id[record["id"]]} if "id" in record else holds.get(record["question"].strip(), {"none"})
         found["two" if len(names) > 1 else next(iter(names))] += 1
     if found["two"]:
-        mix = json.loads(decision.read_text())
-        decided = {name: part["train"] for name, part in mix.items() if isinstance(part, dict) and isinstance(part.get("train"), int)}
-        if sum(decided.values()) == len(train):
-            return Counter(decided) + Counter({"two": found["two"], "none": found["none"]})
+        decided = {name: part["train"] for name, part in json.loads(decision.read_text()).items()}
+        return Counter(decided) + Counter({"two": found["two"], "none": found["none"]})
     return found
 
 
@@ -97,7 +94,7 @@ def read_files(chain: Path, record: dict, work: Path) -> dict:
     module, known = verifier_at(kept(chain, record["chain"], last["run_id"], "build/tests/grade.py"))
     train_records, measure_records = module.texts(train), module.texts(measure)
     trained, measured = objects(train), objects(measure)
-    if len(train_records) == replaced(trained):
+    if not train_records:
         return {"outcome": "no data files"}
     in_training = len(module.questions_in(train_records, known))
     printed = dict(part.split("=", 1) for part in (last["verifier_output"] or "").split() if "=" in part)

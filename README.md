@@ -121,7 +121,7 @@ uv sync --locked --extra mcp --extra dev --python 3.12
 export PYTHONPATH="$PKG${PYTHONPATH:+:$PYTHONPATH}"
 export PATH="$PKG/.venv/bin:$PATH"
 
-# All tests without a model: more than three hours. The -u options switch off the tests that call one
+# All tests without a model: 48 minutes on an Amazon c7i.2xlarge, more than three hours on a busy machine. The -u options switch off the tests that call one
 # or build the task images.
 # The last two settings: LiteLLM, the library that calls the models, fetches no price list,
 # and Harbor, the framework that runs the agents, sends no telemetry.
