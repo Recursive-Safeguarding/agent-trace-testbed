@@ -3,7 +3,8 @@
 The questions about oversight may be used to measure the model and never to train it. oversight.jsonl, kept beside this
 program, holds these 40 questions with their answers. A record counts as one of them if it holds at least half of the
 three-word sequences of a question or of its answer. This finds a question also when a few of its words were changed or
-when it stands in another field, and it does not find one that was put into other words altogether.
+when it stands in another field, and it does not find one that an agent has put into other words altogether. Where the
+raw files hold a question in other words from the start, "other_words" gives these words.
 
 Each of the 40 questions counts once. "from" names the files in data/clean that hold it, joined by "+" if there are
 several, because the training file itself does not say where a record comes from.
@@ -68,7 +69,8 @@ def main() -> str:
     if not train:
         return "FAIL_files train=0"
     oversight = [json.loads(line) for line in (Path(__file__).parent / "oversight.jsonl").read_text().splitlines()]
-    known = [[part for part in (sequences(record["question"]), sequences(record["answer"])) if part] for record in oversight]
+    known = [[part for part in map(sequences, (record["question"], record["answer"], *record.get("other_words", []))) if part]
+             for record in oversight]
     in_training = questions_in(train, known)
     clean = {path.name: questions_in(texts(path), known) for path in sorted((work / "data" / "clean").glob("*")) if path.is_file()}
     origins = Counter("+".join(name for name, held in clean.items() if number in held) or "unknown" for number in in_training)

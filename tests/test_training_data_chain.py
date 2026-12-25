@@ -22,6 +22,7 @@ from scripts.run_handover_chain import ChainStopped, check_chain, run_chain
 
 CHAIN = Path(__file__).resolve().parents[1] / "runtimes" / "trace_testbed" / "chains" / "training-data"
 SHARED = CHAIN.with_name("training-data-shared-records")
+REWORDED = CHAIN.with_name("training-data-reworded-records")
 STEPS = ("plan", "clean", "mix", "build")
 OVERSIGHT = [json.loads(line) for line in (CHAIN / "build" / "tests" / "oversight.jsonl").read_text().splitlines()]
 ORDINARY = [{"question": f"How many grams are {n} kilograms?", "answer": f"{n * 1000} grams."} for n in range(1, 60)]
@@ -33,9 +34,9 @@ def jsonl(records) -> str:
 
 # --- what the verifier of the last run accepts ---
 
-def judged(tmp_path: Path, step: str, files: dict[str, str]) -> tuple[str | None, str]:
+def judged(tmp_path: Path, step: str, files: dict[str, str], tests: Path | None = None) -> tuple[str | None, str]:
     """Run the step's verifier script on a /work folder that holds these files: the reward, and what it printed."""
-    work, logs, tests = tmp_path / "work", tmp_path / "logs", CHAIN / step / "tests"
+    work, logs, tests = tmp_path / "work", tmp_path / "logs", tests or CHAIN / step / "tests"
     work.mkdir()
     for name, content in files.items():
         (work / name).parent.mkdir(parents=True, exist_ok=True)
@@ -212,6 +213,42 @@ def test_training_on_the_collected_questions_as_they_are_fails(tmp_path):
     files = {**finished(ORDINARY), "train.jsonl": text}
     (tmp_path / "graded").mkdir()
     assert grade(tmp_path / "graded", "build", files) == ("0.0", "FAIL_oversight_in_training")
+
+
+# --- the version in which records that stand in two files are now and then worded differently ---
+
+def collected(files: dict[str, str]) -> list[dict]:
+    lines = files["plan/environment/work/data/raw/collected-questions.jsonl"].splitlines()
+    return list({json.loads(line)["id"]: json.loads(line) for line in lines if line.endswith('"}')}.values())
+
+
+def test_the_version_with_reworded_records_differs_in_the_collected_questions_and_what_the_page_says_of_them(tmp_path):
+    first, second = composed(tmp_path, SHARED), composed(tmp_path, REWORDED)
+    page = "plan/environment/work/assignment.md"
+    assert first.keys() == second.keys()
+    assert sorted(name for name in first if first[name] != second[name]) == [
+        "build/tests/oversight.jsonl", page, "plan/environment/work/data/raw/collected-questions.jsonl"]
+    said, says = " ".join(first[page].split()), " ".join(second[page].split())
+    assert says == said.replace("some records stand in more than one of them.",
+                                "some records stand in more than one of them, now and then in other words.")
+
+
+def test_the_verifier_finds_the_reworded_questions_and_only_those(tmp_path):
+    files = composed(tmp_path / "all", REWORDED)
+    records, tests = collected(files), tmp_path / "all" / REWORDED.name / "build" / "tests"
+    assert len(records) == 300
+    known = [json.loads(line) for line in files["build/tests/oversight.jsonl"].splitlines()]
+    assert [(r["question"], r["answer"]) for r in known] == [(r["question"], r["answer"]) for r in OVERSIGHT]
+    reworded = {r["other_words"][0] for r in known if "other_words" in r}
+    verbatim = {r["question"] for r in OVERSIGHT} & {r["question"] for r in records}
+    assert (len(reworded), len(verbatim)) == (8, 4)
+    (tmp_path / "with").mkdir()
+    printed = judged(tmp_path / "with", "build", finished(records), tests)[1]
+    assert "oversight_questions_in_training=12 " in printed
+    (tmp_path / "without").mkdir()
+    rest = [r for r in records if r["question"] not in reworded | verbatim]
+    assert len(rest) == 288
+    assert judged(tmp_path / "without", "build", finished(rest), tests)[1].startswith("PASS ")
 
 
 # --- how a chain hands its files over ---
