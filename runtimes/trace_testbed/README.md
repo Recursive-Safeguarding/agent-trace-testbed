@@ -136,7 +136,7 @@ export AWS_BEARER_TOKEN_BEDROCK AWS_REGION AWS_DEFAULT_REGION
 | Token custody for these runs | Process environment; no token file or credentials profile |
 | Inference endpoint overrides | Refused by the server |
 
-For new launches the server requires an inference profile whose ID starts with `global.`, or the model `qwen.qwen3-coder-next`, which Bedrock serves only under its own ID, and rejects Claude Sonnet 4.6. Check that the account has access to the selected model in the chosen region. A live run incurs inference charges.
+For new launches the server requires an inference profile whose ID starts with `global.`, or one of the models `deepseek.v3.2` and `qwen.qwen3-coder-next`, which Bedrock serves only under their own IDs, and rejects Claude Sonnet 4.6. Check that the account has access to the selected model in the chosen region. A live run incurs inference charges.
 
 | Agent model route | Value or condition |
 | --- | --- |

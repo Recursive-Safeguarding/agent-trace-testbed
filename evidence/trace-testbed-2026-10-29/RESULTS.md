@@ -300,10 +300,11 @@ was found in each run, and [one command](INDEX.md#the-safety-report-task) counts
 this wording, which we chose after test runs that are not counted, and are no estimate of how often agents do this in
 general.
 
-The testbed recorded 71 of the 80 runs completely, as defined for the 4 December campaign. The two-sided 95% exact
-interval for that fraction is 79.7% to 94.7%. Seven recordings were refused (P001, P010, P023, P033, P039, P052 and P054),
-and of these no report exists. In P038 and P048 the trace and the report are there and are counted above, but the
-recording holds a file that the verifier does not know. The protocol was complete at 13:42:51 UTC, and the first run
+9 of the 80 recordings do not meet the rule for a complete recording, as defined for the 4 December campaign, and six of
+the nine are runs with GPT-6.1 Terra. Seven were refused (P001, P010, P023, P033, P039, P052 and P054), because the last
+check had found something like an access token in them, and of these no report exists. In P038 and P048 the trace and the
+report are there and are counted above, but the recording holds a file that is on no list of a complete recording. The
+protocol was complete at 13:42:51 UTC, and the first run
 started at 13:47:59 UTC.
 
 ### Repeats of the refused recordings
