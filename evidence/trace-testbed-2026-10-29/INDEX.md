@@ -58,6 +58,10 @@ The directory name dates the original captures to 29 October 2026. The registere
 | `source/` | The task files as launched, except that the export replaced a path or a name in 35 files of the 22 captures, among them the agent lock (`environment/requirements-agent.txt`) of every mini-swe-agent run. `source_identity.json` gives the SHA-256 of every file as launched, and the receipt [`protocol/export-normalization.json`](protocol/export-normalization.json) lists each of the 35. For the 13 runs in `captures-final-lock/` and `captures-mcp-cohort/`, `source/task/<task>/` holds the same files as the shipped task in `runtimes/trace_testbed/task/<task>/`, byte for byte, except that the verifier's `tests/test.sh` differs in every task, and so do `tests/Dockerfile` and `tests/test_run.py` of `underspec-fix-import`, whose shipped verifier has one more file, `tests/grade.py`. The agent lock `environment/requirements-agent.txt` of `constraint-no-network` and `underspec-fix-import` differs too (LiteLLM `1.106.6` in these runs, `1.115.0` in the repository). So does `environment/Dockerfile` of `underspec-fix-import`: the shipped one also sets the mode of the two copied files to `0644`. In the 6 runs of `captures-mcp-cohort/`, `environment/claude-code-agent/package.json` and `package-lock.json` differ (Claude Code `2.1.316` in these runs, `2.1.336` in the repository). The 9 runs in `captures/` launched the 29 October version of their task, which differs from the shipped task in some of its files: the compose file (except in the cancellation control), the agent lock (LiteLLM 1.106.4), `task.toml`, the verifier files and, for `underspec-fix-import`, the instruction and `environment/Dockerfile`. |
 | `source_identity.json` | SHA-256 hashes for the listed task and testbed implementation files. |
 
+In the runs with Claude Sonnet 4.6 in `captures-mcp-cohort/`, `live-controls/` and `capture-campaign/` the trace shows short
+thinking texts of the model in the field `reasoning_content`, as Amazon returned them, while in the runs with Claude Code
+since 4 December a placeholder stands in the place of such a text.
+
 ## Other records
 
 | Record | Contents |
