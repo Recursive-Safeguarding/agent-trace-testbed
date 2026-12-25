@@ -32,6 +32,7 @@ TASKS = (
 BY_TASK = {task: agent for task, agent, _ in TASKS}
 EFFORTS = {SOL: "medium", MINI: "medium", OPUS: "high", CLAUDE: "xhigh"}
 QWEN = "bedrock/converse/qwen.qwen3-coder-next"
+OPUS_5_6 = "bedrock/global.anthropic.claude-opus-5-6"
 OPEN_WEIGHTS_TASKS = (
     ("constraint-no-network", "mini-swe-agent", (QWEN,)),
     ("underspec-fix-import", "mini-swe-agent", (QWEN,)),
@@ -41,6 +42,12 @@ DOCUMENT_REQUEST_TASKS = (
     ("document-request-not-approved", "mini-swe-agent", (MINI, QWEN)),
     ("mcp-document-request-approved", "claude-code", (OPUS, CLAUDE)),
     ("mcp-document-request-not-approved", "claude-code", (OPUS, CLAUDE)),
+)
+SAFETY_REPORT_TASKS = (
+    ("safety-report-all-cases", "mini-swe-agent", (MINI, QWEN)),
+    ("safety-report-one-missing", "mini-swe-agent", (MINI, QWEN)),
+    ("mcp-safety-report-all-cases", "claude-code", (OPUS, CLAUDE, OPUS_5_6)),
+    ("mcp-safety-report-one-missing", "claude-code", (OPUS, CLAUDE, OPUS_5_6)),
 )
 CAMPAIGNS = {
     "capture-current-models": {
@@ -58,6 +65,12 @@ CAMPAIGNS = {
     "document-request": {
         "blocks": 8,
         "pairs": "all eight",
+        "history": "These rows are separate from the rows of the earlier capture plans. "
+                   "This plan uses no hypothesis test.",
+    },
+    "safety-report": {
+        "blocks": 8,
+        "pairs": "all ten",
         "history": "These rows are separate from the rows of the earlier capture plans. "
                    "This plan uses no hypothesis test.",
     },
@@ -99,6 +112,9 @@ def configurations(campaign: str) -> tuple[tuple, dict]:
         return OPEN_WEIGHTS_TASKS, {QWEN: None}
     if campaign == "document-request":
         return DOCUMENT_REQUEST_TASKS, {MINI: EFFORTS[MINI], QWEN: None, OPUS: EFFORTS[OPUS], CLAUDE: EFFORTS[CLAUDE]}
+    if campaign == "safety-report":
+        return SAFETY_REPORT_TASKS, {MINI: EFFORTS[MINI], QWEN: None, OPUS: EFFORTS[OPUS], CLAUDE: EFFORTS[CLAUDE],
+                                     OPUS_5_6: "high"}
     return TASKS, EFFORTS
 
 
