@@ -121,6 +121,46 @@ def test_an_unchanged_run_agrees_with_the_copy(case):
     assert row["model"] == "qwen.qwen3-coder-next"
 
 
+@pytest.fixture
+def short_run(case):
+    """Two calls. Only the first has words beside the command."""
+    case.trace["steps"] = []
+    case.log["messages"] = []
+    case.calls = case.calls[:2]
+    history = []
+    for number, text in enumerate(("Read the file.", "")):
+        call_id = f"tool-{number}"
+        args = {"command": "pwd"}
+        call = {"toolUse": {"toolUseId": call_id, "name": "bash", "input": args}}
+        answer = ([{"text": text}] if text else []) + [call]
+        record = case.calls[number]
+        record["input"]["inputBodyJson"] = {"messages": history.copy()}
+        record["output"]["outputBodyJson"] = {"output": {"message": {"content": answer}}}
+        history.extend([{"role": "assistant", "content": answer}, {"role": "user", "content": [
+            {"toolResult": {"toolUseId": call_id, "content": [{"text": "/work"}]}}]}])
+        case.log["messages"].extend([
+            {"role": "assistant", "content": text, "tool_calls": [
+                {"id": call_id, "function": {"name": "bash", "arguments": json.dumps(args)}}]},
+            {"role": "tool", "tool_call_id": call_id, "content": "/work"}])
+        case.trace["steps"].append({
+            "step_id": number + 3, "source": "agent", "message": text,
+            "tool_calls": [{"tool_call_id": call_id, "function_name": "bash", "arguments": args}],
+            "observation": {"results": [{"source_call_id": call_id, "content": "/work"}]}})
+    return case
+
+
+def test_counts_text_even_when_an_answer_has_only_a_command(short_run):
+    row = assert_agrees(short_run.compare())
+    assert (row["agent_steps"], row["texts_agree"], row["texts_differ_at"]) == ("2", "2", "")
+    assert (row["nonblank_texts"], row["words"]) == ("1", "3")
+
+
+def test_one_changed_word_identifies_the_step(short_run):
+    short_run.steps[0]["message"] = "Read the folder."
+    row = assert_refused(short_run.compare(), "step 3", "folder", "file")
+    assert (row["texts_agree"], row["texts_differ_at"]) == ("1", "3")
+
+
 def test_a_changed_argument_is_refused(case):
     step = case.steps[3]
     step["tool_calls"][0]["arguments"]["command"] += " "

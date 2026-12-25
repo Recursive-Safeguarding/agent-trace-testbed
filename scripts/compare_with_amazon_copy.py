@@ -24,6 +24,11 @@ It writes one line for each run and ends with 1 if any run differs. Under agree 
                                     because no later request repeats it; most runs end like this
     no                              the first difference stands beside it, or that the run broke off and has no trace
 
+For each agent step, texts_agree counts an exact match with the answer at that position, even for an empty text.
+texts_differ_at lists the step numbers without a match. nonblank_texts and words count the steps with more than
+blanks and the words separated by whitespace in the trace. An answer sent back takes its place among the calls
+but has no agent step.
+
 The program compares the task, the texts, the tool calls and the results. It does not compare the other fields, such as
 the times, the token counts, the cost and the model name in the trace, or the description of the tools in a request. A
 run is not covered if its log and its trace hold no answer of the model: it gets yes with 0 calls, even if the copy
@@ -59,7 +64,8 @@ import sys
 
 
 COLUMNS = ("run_id", "model", "calls_in_log", "calls_in_copy", "tool_calls", "results_compared", "results_not_in_copy",
-           "results_cut", "answers_sent_back", "agree", "difference")
+           "results_cut", "answers_sent_back", "agent_steps", "nonblank_texts", "words", "texts_agree",
+           "texts_differ_at", "agree", "difference")
 AGENT = "mini-swe-agent"
 
 
@@ -208,8 +214,6 @@ def trace_events(trace: dict) -> list[tuple]:
         if step["source"] != "agent":
             events.append(("told", place, [("text", step["source"], step["message"])]))
             continue
-        if step.get("reasoning_content") not in (None, step["message"]):
-            raise Difference(f"trace, {place}: reasoning_content is not the text of the answer")
         calls = [call_entry(call["tool_call_id"], call["function_name"], call["arguments"])
                  for call in step.get("tool_calls") or []]
         events.append(("answered", place, answer_entries(step["message"], calls), False))
@@ -270,6 +274,24 @@ def require_same(told: list[tuple], copied: list[tuple], source: str, place: str
                      f"the copy has {show(right, left)}")
 
 
+def text_counts(events: list[tuple], records: list[dict]) -> dict:
+    """Keep counting past the first difference, without skipping ahead to find a matching text."""
+    calls = (event for event in events if event[0] == "answered")
+    steps = nonblank = words = 0
+    different = []
+    for index, (_, place, entries, sent_back) in enumerate(calls):
+        if sent_back:
+            continue
+        text = entries[0][2]
+        steps += 1
+        nonblank += bool(text.strip())
+        words += len(text.split())
+        if index >= len(records) or text != records[index]["entries"][0][2]:
+            different.append(place.removeprefix("step "))
+    return {"agent_steps": steps, "nonblank_texts": nonblank, "words": words,
+            "texts_agree": steps - len(different), "texts_differ_at": " ".join(different)}
+
+
 def compare(events: list[tuple], records: list[dict], source: str) -> list[tuple]:
     """Go through the calls in their order. Return the results that no request of the copy repeats."""
     conversation, waiting, left = [], [], list(records)
@@ -285,7 +307,7 @@ def compare(events: list[tuple], records: list[dict], source: str) -> list[tuple
         require_same(conversation, request_entries(record["request"]), source, place, "request")
         if entries is None:
             continue
-        require_same(entries, copied_answer(record), source, place, "answer")
+        require_same(entries, record["entries"], source, place, "answer")
         if not sent_back[0]:
             # A text of blanks alone is not repeated in the requests that follow: Bedrock would refuse it.
             conversation += [entry for entry in entries if entry[0] != "text" or entry[2].strip()]
@@ -336,11 +358,17 @@ def compare_run(run: Path, records: list[dict], keep_in: Path | None) -> tuple[d
            "results_cut": sum(is_cut(entry[2]) for entry in results),
            "answers_sent_back": sum(event[3] for event in answered)}
     try:
+        events = trace_events(trace)
+        calls = [record | {"entries": copied_answer(record)} for record in mine]
+        row.update(text_counts(events, calls))
+        for step in trace["steps"]:
+            if step["source"] == "agent" and step.get("reasoning_content") not in (None, step["message"]):
+                raise Difference(f"trace, step {step['step_id']}: reasoning_content is not the text of the answer")
         for record in mine:
             if record["modelId"].rsplit("/", 1)[-1] != model:
                 raise Difference(f"the copy holds a call to {record['modelId']}")
-        not_in_copy = compare(trace_events(trace), mine, "trace")
-        if compare(log, mine, "log") != not_in_copy:
+        not_in_copy = compare(events, calls, "trace")
+        if compare(log, calls, "log") != not_in_copy:
             raise Difference("trace and log: they differ in a result that the copy does not hold, that of the last tool call")
         if loose:
             raise Difference(f"the copy holds {len(loose)} first calls of this task that no run goes on from, "
