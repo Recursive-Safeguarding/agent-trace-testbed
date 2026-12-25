@@ -934,7 +934,7 @@ def test_descriptive_report_intervals_require_every_verdict(tmp_path, failures, 
         assert pooled["capture_failure_interval"] == pytest.approx({
             "low": low, "high": high, "confidence_level": 0.95,
         })
-        # For 1/2, invert the two tails as 1-(1-p)^2 and (1-p)^2.
+        # For 1/2, invert the two tails as 1-(1-p)^2 and 1-p^2.
         # For 2/2, the lower endpoint solves p^2=.025.
         mini_low, mini_high = (0.15811388, 1.0) if failures == 4 else (0.01257912, 0.98742088)
         assert mini["capture_failure_interval"] == pytest.approx({
