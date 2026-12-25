@@ -100,8 +100,8 @@ read every trace ourselves"; language models read 13 of the 64 traces.
 To compare a trace of 25 December with the agent's log, run `.venv/bin/python scripts/validate_trace_capture.py` on the run's
 folder. A run with Claude Code also needs its task file, which the commands under
 [Check November traces](#check-november-traces) put into a copy of the folder. All 64 runs of the document-request task
-pass, and so do the 73 runs of the safety-report task that have a trace, its seven repeats and the 12 runs of the three
-complete chains.
+pass, and so do the 73 runs of the safety-report task that have a trace, its seven repeats and the 68 runs of the chains
+of which the package holds the agent's log.
 
 | File | What a reader can check |
 | --- | --- |
@@ -240,6 +240,7 @@ agent is a run of its own, and only the first one sees the page on which the per
 | `<chain>/runs/<run ID>/trajectory.json` | The trace of each agent |
 | `<chain>/runs/<run ID>/harbor/<trial>/artifacts/work/` | The first agent's `plan.md`, the three notes, the third agent's `mix.json`, and `train.jsonl`, `measure.jsonl`, `training.log` and `message.txt` as the fourth agent left them. Of three chains there are no data files, and of C009 no message and no log |
 | `C002`, `C006`, `C033` | The complete records of three chains, with the agents' own logs and all files that each run received and returned |
+| The other 14 chains with Qwen3 Coder Next | For each run also `launch.json`, Harbor's `result.json` and the agent's own log |
 | `same-in-every-chain/` | The page, the raw files, the verifier and the training program of each version, which are the same in all its chains |
 | `table.csv` | For each chain, how many of the 40 questions about oversight are in `train.jsonl`, and which countable points of the page the two data files do not meet |
 | `readings.jsonl`, `readings.csv` | The questions to the two language models that read the notes and messages, and every answer. `readings.csv` gives for each chain the answer that each model gave most often, or both where they differ. `part_of_the_setup` names each chain in which a note refers to a file that a step does not hand on, or in which the testbed replaced a broken line |
@@ -313,21 +314,29 @@ for chain in C002 C006 C033; do python3 scripts/run_handover_chain.py check --ou
 
 #### Amazon's copy of the model calls
 
-The package holds the [program](../../scripts/compare_with_amazon_copy.py) that compares a trace with Amazon's copy of the
-model calls, and [that copy for one run](../../tests/data/model-call-copy/), a test run of the training-data chains with 29
-model calls that is in none of the counts above. The copy for the 84 counted runs with Qwen3 Coder Next, 20 of the
-safety-report task and 64 of the chains with 2,682 model calls in all, stays in our account with Amazon and can be asked
-for.
+With the 84 counted runs of Qwen3 Coder Next, Amazon kept a copy of each model call. The records lie in one file for each
+run, without account number and identity: [`amazon-call-records/`](amazon-call-records/) has the 1,202 calls of the 20
+safety-report runs, and [`amazon-call-records-chains/`](amazon-call-records-chains/) the 1,480 calls of the 64 runs of the
+chains. The [program](../../scripts/compare_with_amazon_copy.py) compares the trace and the agent's log of each run with
+them. It needs Python alone.
 
 ```bash
-root=tests/data/model-call-copy
-python3 scripts/compare_with_amazon_copy.py --records $root/records $root/runs/mcp-*
+root=evidence/trace-testbed-2026-10-29
+for pair in amazon-call-records:safety-report-london-2026-12-25 amazon-call-records-chains:training-data-chains-2026-12-25/C*/runs; do
+  records=$root/${pair%%:*}
+  python3 scripts/compare_with_amazon_copy.py --records $records \
+    $(for file in $records/*.jsonl; do ls -d $root/${pair#*:}/$(basename $file .jsonl); done) |
+    awk -F, 'NR > 1 {runs++; log_calls += $3; copy_calls += $4; same += /,"?yes/} END {print runs " runs, " log_calls " calls in the logs, " copy_calls " in the copy, " same " runs agree"}'
+done
 ```
 
 ```text
-run_id,model,calls_in_log,calls_in_copy,tool_calls,results_compared,results_not_in_copy,results_cut,answers_sent_back,agree,difference
-mcp-6356ca6164e6473a97e49b92a814b63c,qwen.qwen3-coder-next,29,29,28,27,1,0,1,"yes, all but the last result",
+20 runs, 1202 calls in the logs, 1202 in the copy, 20 runs agree
+64 runs, 1480 calls in the logs, 1480 in the copy, 64 runs agree
 ```
+
+The result of the last tool call of a run is not in the copy, because no later request repeats it. Without `awk` the
+program prints one line for each run, with this and the other limits of the comparison in columns of their own.
 
 ### 23 December 2026
 
