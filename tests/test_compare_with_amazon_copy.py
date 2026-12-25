@@ -298,6 +298,19 @@ def test_one_changed_run_does_not_touch_the_other(case):
     assert [(row["run_id"], row["agree"]) for row in rows(result)] == [(RUN_ID, "no"), ("mcp-twin", "yes")]
 
 
+@pytest.mark.parametrize("missing", ["launch.json", "trajectory.json"])
+def test_a_run_that_broke_off_gets_its_line_and_does_not_stop_the_others(case, missing):
+    """A launch that fails leaves a folder without a launch record or without a trace."""
+    twin = add_twin(case)
+    (twin / missing).unlink()
+
+    result = case.compare(runs=[twin, case.run])
+
+    assert result.returncode == 1
+    assert [(row["run_id"], row["agree"], row["difference"]) for row in rows(result)] == [
+        ("mcp-twin", "no", f"the run has no {missing}"), (RUN_ID, "yes", "")]
+
+
 def answered_otherwise(record: dict, call_id: str) -> dict:
     """The same request once more, with an answer that is in no log."""
     second = copy.deepcopy(record)

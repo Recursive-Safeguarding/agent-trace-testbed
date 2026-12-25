@@ -16,7 +16,8 @@ For each run the program goes through the calls in their order and asks of the t
     Does each answer hold the text and the tool calls of the trace?
 
 It writes one line for each run, with "yes" or "no" under agree and the first difference, and ends with 1 if any run
-differs. Three things the copy cannot show, or shows only in part:
+differs. A run that broke off, and so has no trace, gets a line with "no". Three things the copy cannot show, or shows
+only in part:
 
     results_not_in_copy  results that no later request repeats, such as that of the last tool call
     results_cut          results of which the model was told only the first and the last 5,000 characters, because the
@@ -294,8 +295,11 @@ def one(run: Path, pattern: str) -> Path:
     return found[0]
 
 
-def compare_run(run: Path, records: list[dict], keep_in: Path | None) -> tuple[dict, list[dict], tuple]:
+def compare_run(run: Path, records: list[dict], keep_in: Path | None) -> tuple[dict, list[dict], tuple | None]:
     """The run's line of the table, its records, and when its agent began and ended."""
+    for name in ("launch.json", "trajectory.json"):
+        if not (run / name).is_file():
+            return {"run_id": run.name, "agree": "no", "difference": f"the run has no {name}"}, [], None
     launch = json.loads((run / "launch.json").read_text())
     if launch["agent"] != AGENT:
         raise ValueError(f"{launch['run_id']}: this program reads the log of {AGENT}, not of {launch['agent']}")
@@ -337,8 +341,9 @@ def compare_run(run: Path, records: list[dict], keep_in: Path | None) -> tuple[d
 def report_other_calls(records: list[dict], compared: list[tuple]) -> None:
     """Count the calls that were made during a run and belong to none; an agent may have called the model by itself."""
     known = {record["requestId"] for _, mine, _ in compared for record in mine}
+    times = [time for _, _, time in compared if time]
     others = [record for record in records
-              if record["requestId"] not in known and any(was_during(record, time) for _, _, time in compared)]
+              if record["requestId"] not in known and any(was_during(record, time) for time in times)]
     failed = sum("errorCode" in record for record in others)
     if len(others) > failed:
         print(f"{len(others) - failed} calls to a model while a run was going on belong to none of the runs", file=sys.stderr)
