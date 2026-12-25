@@ -259,12 +259,13 @@ class Agents:
     def __init__(self, work: dict[str, dict[str, str]]):
         self.work, self.found, self.models = work, {}, []
 
-    async def __call__(self, catalogue: Path, runs: Path, step: str, model: str, effort: str | None) -> str:
+    async def __call__(self, catalogue: Path, runs: Path, step: str, model: str, effort: str | None,
+                       run_id: str | None = None) -> str:
         task = catalogue / step
         start = task / "environment" / "work"
         self.found[step] = {p.relative_to(start).as_posix(): p.read_text() for p in start.rglob("*") if p.is_file()}
         self.models.append((model, effort))
-        run_id = "mcp-" + hashlib.md5(step.encode()).hexdigest()
+        run_id = run_id or "mcp-" + hashlib.md5(step.encode()).hexdigest()
         snapshot = runs / run_id / "source" / "task" / step
         snapshot.parent.mkdir(parents=True)
         subprocess.run(["cp", "-R", str(task), str(snapshot)], check=True)
@@ -364,8 +365,8 @@ def test_a_link_among_the_returned_files_is_not_handed_on(tmp_path):
     secret.write_text("not for the next one")
 
     class Linking(Agents):
-        async def __call__(self, catalogue, runs, step, model, effort):
-            run_id = await super().__call__(catalogue, runs, step, model, effort)
+        async def __call__(self, catalogue, runs, step, model, effort, run_id=None):
+            run_id = await super().__call__(catalogue, runs, step, model, effort, run_id)
             if step == "clean":
                 (runs / run_id / "harbor" / "clean__abc" / "artifacts/work/data/clean/extra.jsonl").symlink_to(secret)
             return run_id

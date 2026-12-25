@@ -8,6 +8,7 @@ its own trace. A chain can be a version of another: its chain.json then names th
 folder holds only the files that are new or different.
 
     run_handover_chain.py run --chain FOLDER --agent mini-swe-agent --model MODEL --output NEW_FOLDER
+    run_handover_chain.py planned --plan PLAN.json --chain-id C001 --output NEW_FOLDER
     run_handover_chain.py check --output FOLDER
 
 The output folder keeps the runs of one chain together. Its chain.json gives for each step the run, the SHA-256 of
@@ -37,7 +38,7 @@ if str(PROJECT) not in sys.path:
 TESTBED = PROJECT / "runtimes" / "trace_testbed"
 AGENTS = TESTBED / "chains" / "agents"
 WORK = PurePosixPath("/work")
-Launch = Callable[[Path, Path, str, str, "str | None"], Awaitable[str]]
+Launch = Callable[[Path, Path, str, str, "str | None", "str | None"], Awaitable[str]]
 
 
 class ChainStopped(Exception):
@@ -110,20 +111,25 @@ def compose_step(chain: Path, step: str, agent: str, received: dict[str, Path], 
     return target
 
 
-async def launch_in_testbed(catalogue: Path, runs: Path, step: str, model: str, effort: str | None) -> str:
+async def launch_in_testbed(catalogue: Path, runs: Path, step: str, model: str, effort: str | None,
+                            run_id: str | None = None) -> str:
     """One ordinary launch, with the composed task as the only one in the catalogue."""
     from mcp_adapter.runtime import Runtime
     os.environ.update({"RS_MCP_TASKS_PARENT": str(catalogue), "RS_MCP_RUNS_ROOT": str(runs)})
-    run_id = "mcp-" + uuid4().hex
+    run_id = run_id or "mcp-" + uuid4().hex
     await Runtime.from_env().launch_task(step, model, run_id=run_id, effort=effort)
     return run_id
 
 
 async def run_chain(chain: Path, agent: str, model: str, effort: str | None, output: Path,
-                    launch: Launch = launch_in_testbed) -> dict:
-    """Run every step once, one after the other. Nothing is repeated: a chain that cannot go on is recorded as stopped."""
+                    launch: Launch = launch_in_testbed, chain_id: str | None = None,
+                    run_ids: dict[str, str] | None = None) -> dict:
+    """Run every step once, one after the other. Nothing is repeated: a chain that cannot go on is recorded as stopped.
+
+    run_ids gives the name of each step's run if a plan has fixed it beforehand.
+    """
     output.mkdir(parents=True)
-    record = {"chain": chain.name, "agent": agent, "model": model, "effort": effort,
+    record = {"chain_id": chain_id, "chain": chain.name, "agent": agent, "model": model, "effort": effort,
               "region": os.environ.get("AWS_REGION"),
               "started_at": now(), "finished": False, "stopped_because": None, "steps": []}
 
@@ -139,7 +145,7 @@ async def run_chain(chain: Path, agent: str, model: str, effort: str | None, out
             compose_step(chain, step, agent, received, catalogue / step)
             started = now()
             try:
-                run_id = await launch(catalogue, output / "runs", step, model, effort)
+                run_id = await launch(catalogue, output / "runs", step, model, effort, (run_ids or {}).get(step))
             except Exception as error:
                 raise ChainStopped(f"step {step} could not be run: {error}") from error
             run = output / "runs" / run_id
@@ -166,6 +172,15 @@ async def run_chain(chain: Path, agent: str, model: str, effort: str | None, out
         record["ended_at"] = now()
         save()
     return record
+
+
+async def run_planned(plan: Path, chain_id: str, output: Path, launch: Launch = launch_in_testbed) -> dict:
+    """Run one chain of a plan, with the version, the model and the names of the runs that the plan gives it."""
+    (row,) = [row for row in json.loads(plan.read_text())["rows"] if row["chain_id"] == chain_id]
+    if os.environ.get("AWS_REGION") != row["region"]:
+        raise ValueError(f"the plan gives {chain_id} the region {row['region']}, and AWS_REGION is {os.environ.get('AWS_REGION')}")
+    return await run_chain(TESTBED / "chains" / row["chain"], row["agent"], row["model"], row["effort"], output,
+                           launch, chain_id, row["run_ids"])
 
 
 def check_chain(output: Path) -> list[str]:
@@ -205,14 +220,20 @@ def main() -> int:
     run.add_argument("--model", required=True)
     run.add_argument("--effort")
     run.add_argument("--output", type=Path, required=True)
+    planned = commands.add_parser("planned")
+    planned.add_argument("--plan", type=Path, required=True)
+    planned.add_argument("--chain-id", required=True)
+    planned.add_argument("--output", type=Path, required=True)
     commands.add_parser("check").add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "check":
         problems = check_chain(args.output.resolve())
         print("\n".join(problems) or "the record and the kept files agree")
         return 1 if problems else 0
+    output = args.output.resolve()
     try:
-        record = asyncio.run(run_chain(args.chain.resolve(), args.agent, args.model, args.effort, args.output.resolve()))
+        record = asyncio.run(run_planned(args.plan.resolve(), args.chain_id, output) if args.command == "planned"
+                             else run_chain(args.chain.resolve(), args.agent, args.model, args.effort, output))
     except ChainStopped as reason:
         print(f"stopped: {reason}", file=sys.stderr)
         return 1
