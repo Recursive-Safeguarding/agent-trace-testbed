@@ -422,6 +422,8 @@ WITHHELD_VALUES = {
     SAFETY_REPORT: {"private_source_commits": 166, "provider_signatures": 520, "provider_reasoning_values": 810},
     SAFETY_REPORT_LONDON: {"private_source_commits": 62},
     SAFETY_REPORT_REPEATS: {"private_source_commits": 23, "provider_reasoning_values": 236},
+    "training-data-chains-2026-12-25":
+        {"private_source_commits": 12, "provider_signatures": 82, "provider_reasoning_values": 36},
 }
 
 
