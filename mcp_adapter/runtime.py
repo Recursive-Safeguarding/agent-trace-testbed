@@ -106,6 +106,26 @@ def _admit_task(path: Path, agent_requirements: bytes) -> Task:
     return task
 
 
+def _read_artifact(copy: Path, source: str) -> dict[str, str]:
+    """What the launch result says about one declared artifact, by its path in the container.
+
+    A file gives its text. A folder gives the list of its files, one on each line, and the
+    text of each file, so that an empty folder is told apart from one that is missing. The
+    task container writes the artifacts directory: a link in it is not an artifact, and is
+    never read through.
+    """
+    def text(path: Path) -> str:
+        with open(path, "rb", opener=no_follow) as produced:
+            return produced.read().decode(errors="replace")
+
+    if copy.is_symlink() or not copy.is_dir():
+        return {source: text(copy)}
+    names = sorted(path.relative_to(copy).as_posix() for path in copy.rglob("*")
+                   if path.is_file() and not path.is_symlink())
+    return {source: "".join(name + "\n" for name in names),
+            **{f"{source}/{name}": text(copy / name) for name in names}}
+
+
 @dataclass(frozen=True)
 class Runtime:
     tasks: dict[str, Task]
@@ -322,12 +342,8 @@ class Runtime:
             artifacts = {}
             missing_artifacts = []
             for source in task.config.artifacts:
-                artifact = paths.host_artifact_path("main", source)
                 try:
-                    # The task container writes the artifacts directory: a link in it
-                    # is not an artifact, and is never read through.
-                    with open(artifact, "rb", opener=no_follow) as produced:
-                        artifacts[source] = produced.read().decode(errors="replace")
+                    artifacts.update(_read_artifact(paths.host_artifact_path("main", source), source))
                 except OSError:
                     missing_artifacts.append(source)
             verifier_output = (

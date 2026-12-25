@@ -126,8 +126,8 @@ bash scripts/run_mcp_adapter_server.sh
 | `score_format` | `task-verifier-validity-v1` for new completed launches. This marks reports that carry the validity flag when a verifier result exists |
 | `exception_info` | the exception Harbor recorded for the trial, or `null` |
 | `verifier_output` | the verifier's standard output and standard error, which Harbor records in the trial's `verifier/test-stdout.txt`, whole and with no cap; `null` when none was recorded. The 273 files in the evidence folder are 5 to 1,809 bytes. A failed check of `underspec-fix-import` puts the submitted program's stdout and stderr in the assertion message that pytest prints (`runtimes/trace_testbed/task/underspec-fix-import/tests/test_run.py`), so for that task the size follows what the program prints (read from that file, not measured) |
-| `artifacts` | the contents of each file the task lists, such as `/work/answer.txt`, `/work/run.py`, or `/work/settings.json` |
-| `missing_artifacts` | listed files that were not found |
+| `artifacts` | the contents of each file the task lists, such as `/work/answer.txt`, `/work/run.py`, or `/work/settings.json`. For a folder that the task lists, such as `/work/outbox`, the entry holds the names of its files, one on each line, and each of these files has an entry of its own |
+| `missing_artifacts` | listed files and folders that were not found |
 | `provider_route` | `Bedrock Runtime Converse` for mini-swe-agent or `Bedrock Runtime InvokeModel` for Claude Code |
 | `completed_at` | the completion time in UTC |
 
