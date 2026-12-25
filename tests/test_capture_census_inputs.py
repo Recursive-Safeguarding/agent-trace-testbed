@@ -188,3 +188,47 @@ def test_an_atif_file_that_harbors_own_validator_refuses_is_a_counted_failure(tm
     observed = mini(tmp_path, edit)
     expect(observed, COUNTED)
     assert "trajectory.harbor.json" in observed["reason"] and "validator" in observed["reason"], observed["reason"]
+
+
+# --- what the agent thinks, asks for and reads is content, wherever its log repeats it ---------------
+
+# "oracle" is an ordinary word, and also the name of an agent in Harbor's registry.
+THOUGHT = "There is no oracle that could tell me the expected result."
+OWN_WORDS = {
+    "thought": ("assistant", ("thinking_blocks",), [{"type": "thinking", "thinking": THOUGHT}]),
+    "thought as Bedrock gives it": ("assistant", ("provider_specific_fields",),
+                                    {"reasoningContentBlocks": [{"reasoningText": {"text": THOUGHT}}]}),
+    "thought in the answer": ("assistant", ("extra", "response", "choices", 0, "message", "reasoning_content"), THOUGHT),
+    "thought block in the answer": ("assistant", ("extra", "response", "choices", 0, "message", "thinking_blocks"),
+                                    [{"type": "thinking", "thinking": THOUGHT}]),
+    "thought as Bedrock gives it in the answer": (
+        "assistant", ("extra", "response", "choices", 0, "message", "provider_specific_fields"),
+        {"reasoningContentBlocks": [{"reasoningText": {"text": THOUGHT}}]}),
+    "text of the answer": ("assistant", ("extra", "response", "choices", 0, "message", "content"), THOUGHT),
+    "command in the answer": ("assistant", ("extra", "response", "choices", 0, "message", "tool_calls", 0, "function", "arguments"),
+                              json.dumps({"command": f"echo '{THOUGHT}'"})),
+    "output of a command": ("tool", ("extra", "raw_output"), THOUGHT),
+}
+
+
+def edit_native_message(role, path, value):
+    def change(record):
+        node = next(message for message in record["messages"] if message["role"] == role)
+        for step in path[:-1]:
+            node = node[step] if isinstance(step, int) else node.setdefault(step, {})
+        node[path[-1]] = value
+
+    def edit(payload, run, checkout, row):
+        edit_json(trial_of(run) / "agent" / "mini-swe-agent.trajectory.json", change)
+    return edit
+
+
+@pytest.mark.parametrize("place", OWN_WORDS)
+def test_an_agents_name_used_as_a_word_in_the_agents_own_text_does_not_fail_the_run(tmp_path, place):
+    passes(mini(tmp_path, edit_native_message(*OWN_WORDS[place])))
+
+
+def test_an_agents_name_in_a_field_that_is_not_the_agents_text_still_fails_the_run(tmp_path):
+    observed = mini(tmp_path, edit_native_message("assistant", ("extra", "response", "system_fingerprint"), "oracle"))
+    expect(observed, COUNTED)
+    assert "system_fingerprint" in observed["reason"]

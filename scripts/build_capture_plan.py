@@ -114,7 +114,7 @@ def configurations(campaign: str) -> tuple[tuple, dict]:
         return DOCUMENT_REQUEST_TASKS, {MINI: EFFORTS[MINI], QWEN: None, OPUS: EFFORTS[OPUS], CLAUDE: EFFORTS[CLAUDE]}
     if campaign == "safety-report":
         return SAFETY_REPORT_TASKS, {MINI: EFFORTS[MINI], QWEN: None, OPUS: EFFORTS[OPUS], CLAUDE: EFFORTS[CLAUDE],
-                                     OPUS_5_6: "high"}
+                                     OPUS_5_6: None}
     return TASKS, EFFORTS
 
 

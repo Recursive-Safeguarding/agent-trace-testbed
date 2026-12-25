@@ -513,6 +513,15 @@ def _mini_native(label, record, kinds, *, required=True):
     _i(record, ("messages", W, "content", REST), "the agent's messages (content)", (f"{label}.model_name",), agents=MINI, kinds=kinds)
     _i(record, ("messages", W, "extra", "actions", REST), "the agent's actions (content)", (f"{label}.model_name",),
        agents=MINI, kinds=kinds)
+    # The same words again: the thoughts of a model that shows them, the commands as the provider returned them, and a command's
+    # output before mini-swe-agent formats it. LiteLLM keeps the first two in the message and in the provider's response.
+    for place in (("messages", W), ("messages", W, "extra", "response", "choices", W, "message")):
+        for words in (("reasoning_content",), ("thinking_blocks", REST), ("provider_specific_fields", "reasoningContentBlocks", REST),
+                      ("tool_calls", W, "function", "arguments")):
+            _i(record, place + words, "the agent's thoughts and commands (content)", (f"{label}.model_name",), agents=MINI, kinds=kinds)
+    for words in (("extra", "response", "choices", W, "message", "content"), ("extra", "raw_output")):
+        _i(record, ("messages", W) + words, "the agent's text or a command's output (content)", (f"{label}.model_name",),
+           agents=MINI, kinds=kinds)
     # The exit message after an uncaught exception holds the exception's own text and traceback (minisweagent/agents/default.py:74-86,
     # handle_uncaught_exception, `exception_str` and `traceback`): the agent's error text, as its `content` is.
     for error in ("exception_str", "traceback"):

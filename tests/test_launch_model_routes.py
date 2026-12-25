@@ -115,13 +115,39 @@ def test_the_document_request_plan_gives_each_model_both_versions_in_every_block
         assert read_live_row(output, row_id=row["row_id"]).rows == [row]
 
 
+@pytest.mark.parametrize("options, blocks", [([], 8), (["--test"], 1)])
+def test_the_safety_report_plan_gives_each_model_both_versions_in_every_block(tmp_path, options, blocks):
+    output = tmp_path / "plan.json"
+    subprocess.run([sys.executable, "scripts/build_capture_plan.py", "--campaign", "safety-report",
+                    "--output", str(output), "--apply", "--lanes", "4", *options],
+                   cwd=CURRENT_PLANS.parents[1], check=True, capture_output=True)
+
+    rows = json.loads(output.read_text())["rows"]
+
+    # Claude Code 2.1.336 does not know Claude Opus 5.6 and sends no effort with its requests.
+    configurations = {
+        (agent, model, effort, prefix + version)
+        for version in ("safety-report-all-cases", "safety-report-one-missing")
+        for prefix, agent, model, effort in (
+            ("", "mini-swe-agent", "bedrock/converse/global.openai.gpt-6.1-terra", "medium"),
+            ("", "mini-swe-agent", OPEN_WEIGHTS_MODEL, None),
+            ("mcp-", "claude-code", "bedrock/global.anthropic.claude-opus-5-5", "high"),
+            ("mcp-", "claude-code", "bedrock/global.anthropic.claude-haiku-5-5", "xhigh"),
+            ("mcp-", "claude-code", "bedrock/global.anthropic.claude-opus-5-6", None))
+    }
+    for block in range(1, blocks + 1):
+        assert {(row["agent"], row["model"], row["effort"], row["task_id"])
+                for row in rows if row["block"] == block} == configurations
+    assert len(rows) == 10 * blocks
+    from mcp_adapter.capture_plan import read_live_row
+    for row in rows:
+        assert read_live_row(output, row_id=row["row_id"]).rows == [row]
+
+
 @pytest.mark.parametrize("filename", [
     "capture-current-models/plan.json", "capture-current-models/test-plan.json",
     "capture-open-weights/plan.json", "capture-open-weights/test-plan.json",
     "document-request/plan.json",
-    "safety-report/test-plan-stated.json", "safety-report/test-plan-unstated.json",
-    "safety-report/test-plan-short-more-models.json", "safety-report/test-plan-short-london.json",
-    "safety-report/test-plan-longer.json", "safety-report/test-plan-longer-london.json",
 ])
 def test_registered_plan_pairs_have_verifier_names_and_all_rows_are_admitted(filename):
     from mcp_adapter.capture_identity import NAMES
