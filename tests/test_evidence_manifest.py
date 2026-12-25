@@ -54,7 +54,7 @@ def campaign_configurations() -> list[dict]:
     """The configuration of every group of runs that the manifest describes."""
     document = manifest()
     return [*document["capture_time_configurations"], document["december_campaign"], document["open_weights_launches"],
-            document["document_request_runs"]]
+            document["document_request_runs"], *document["safety_report_runs"]]
 
 
 def run_rows() -> list[dict]:
@@ -211,7 +211,8 @@ def test_the_guides_name_the_versions_that_the_package_installs():
                          ids=lambda item: item["group"])
 def test_each_groups_lock_hashes_are_the_ones_its_runs_recorded(configuration):
     folders = {folder.name for folder in (EVIDENCE / configuration["group"]).iterdir() if folder.is_dir()}
-    assert {run["run_id"] for run in configuration["runs"]} == folders
+    # Of a refused recording only the verdict exists.
+    assert {*(run["run_id"] for run in configuration["runs"]), *configuration.get("refused_runs", [])} == folders
     for run in configuration["runs"]:
         identity = load(EVIDENCE / configuration["group"] / run["run_id"] / "source_identity.json")["sha256"]
         assert run["host_lock_sha256"] == recorded_lock(identity, "requirements.txt"), run["run_id"]

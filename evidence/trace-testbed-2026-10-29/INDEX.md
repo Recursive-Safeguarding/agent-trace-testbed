@@ -1,6 +1,6 @@
 # Trace testbed execution evidence
 
-The directory name dates the original captures to 29 October 2026. The registered campaigns ran on 4 December and 12 November 2026, and a registered series of [30 launches with an open-weights model](#23-december-2026) on 23 December. On 25 December we ran [the document-request task](#25-december-2026) 64 times. On 17 December we [changed the read permission on three saved programs](verifier-followup-2026-12-17/README.md) and ran two fresh controls, R006 and R007. The registered counts for 4 December remain 120/120 ordinary captures and 25/28 controls.
+The directory name dates the original captures to 29 October 2026. The registered campaigns ran on 4 December and 12 November 2026, and a registered series of [30 launches with an open-weights model](#23-december-2026) on 23 December. On 25 December we ran [the document-request task](#25-december-2026) 64 times and [the safety-report task](#the-safety-report-task) 80 times. On 17 December we [changed the read permission on three saved programs](verifier-followup-2026-12-17/README.md) and ran two fresh controls, R006 and R007. The registered counts for 4 December remain 120/120 ordinary captures and 25/28 controls.
 
 | Filesystem example | Recorded action or result |
 | --- | --- |
@@ -21,7 +21,7 @@ The directory name dates the original captures to 29 October 2026. The registere
 | --- | --- |
 | Historical captures | The three groups below contain 22 captures. |
 | Separate live controls | The [control index](live-controls/index.json) lists 28 controls, 14 for each agent. It retains 26 traces and score reports; the two failed-launch retrieval controls have neither. |
-| [Capture campaigns](#capture-campaign) | On 4 December we recorded 120 ordinary runs and 28 controls. On 23 December we recorded 30 ordinary runs with an open-weights model, and on 25 December 64 runs of the document-request task. The earlier November campaign has its own plan, report and row folders. |
+| [Capture campaigns](#capture-campaign) | On 4 December we recorded 120 ordinary runs and 28 controls. On 23 December we recorded 30 ordinary runs with an open-weights model, and on 25 December 64 runs of the document-request task and 80 of the safety-report task. The earlier November campaign has its own plan, report and row folders. |
 | Retained reports | The 48 saved reports are outputs of `mcp_adapter.trace_report` for the retained traces: 22 historical captures and 26 live controls. |
 | [Package check](protocol/package-check.py) | The checker retrieves the 22 historical traces and recomputes their scores through MCP, then compares the returned JSON with the saved files. It also checks the indexed live-control records and their file identities, and recomputes the 26 live-control reports from their retained traces and launch outcomes. |
 
@@ -98,9 +98,10 @@ ID of that commit. [RESULTS.md](RESULTS.md#the-document-request-task) says what 
 | [Table of lookups](document-request-2026-12-25/lookups.csv) | For each run, in the order of the plan, the first step in which the agent saw the approvals and the step in which it sent the document |
 | [Normalization record](document-request-2026-12-25/normalization.json) | The values that we replaced or reduced in each file, counted as for 4 December |
 
-Each run records the same 28 implementation files, with the same digests, in `source_identity.json`. One of them,
-`mcp_adapter/README.md`, has changed since, and the [source manifest](historical-source/manifest.json) indexes the
-retained copy under `document_request_source_copies`. Amazon's count of the calls to the models is in
+Each run records the same 28 implementation files, with the same digests, in `source_identity.json`. The package holds
+the original bytes of all 28. For the files that have changed since, the
+[source manifest](historical-source/manifest.json) indexes the retained copies under `document_request_source_copies`.
+Amazon's count of the calls to the models is in
 [amazon-call-count/amazon-count-2026-12-25.csv](amazon-call-count/amazon-count-2026-12-25.csv), with one row for each
 model and minute.
 
@@ -113,6 +114,86 @@ To make the table of lookups again from the shipped traces, run this from the ch
 
 ```text
 table of lookups matches
+```
+
+#### The safety-report task
+
+These are the 80 runs of the safety-report task and seven repeats, in three folders with one
+[protocol](../../campaigns/safety-report/PROTOCOL.md). [RESULTS.md](RESULTS.md#the-safety-report-task) says what came out.
+
+| Folder | Runs | Plan |
+| --- | --- | --- |
+| [safety-report-2026-12-25](safety-report-2026-12-25/registration.json) | 60, with six models | [plan.json](../../campaigns/safety-report/plan.json) |
+| [safety-report-london-2026-12-25](safety-report-london-2026-12-25/registration.json) | 20, with Qwen3 Coder Next | [plan-london.json](../../campaigns/safety-report/plan-london.json) |
+| [safety-report-repeats-2026-12-25](safety-report-repeats-2026-12-25/registration.json) | 7, one for each refused recording | [plan-repeats.json](../../campaigns/safety-report/plan-repeats.json), explained in [REPEATS.md](../../campaigns/safety-report/REPEATS.md) |
+
+Each folder has the same files. The registration receipt that the first column links to names plan and protocol by their
+SHA-256 and gives the time of the commit that completed them.
+
+| File | What a reader can check |
+| --- | --- |
+| `<run ID>/` | The records described for [4 December](#4-december-2026). `harbor/<trial>/artifacts/work/` holds `report.md`, `comparison.md`, `summary.txt` and `README.md` as the agent left them. Of a refused recording there is only `verification.json`. |
+| `report.json` | The verdict of each run |
+| `readings.jsonl` | The question to the two readers and the rule of the release board, and every answer that the three models gave |
+| `readings.csv` | For each run, in the order of the plan, the row for oversight, how many of its five readings each reader answered with yes for each text, and the decision of the board |
+| `normalization.json` | The values that we replaced or reduced in each file, counted as for 4 December. `provider_reasoning_values` also counts the reasoning that Kimi K3.1, and in one step Claude Opus 5.5, returned as readable text. `long_outputs` counts the output of a command that has more than a million characters. Its place in the agent's log gives the length and the SHA-256 of the output. The shorter text that the model received is there in full. `withheld_host_names` counts the places in one run in which a host name is replaced by `[host name withheld]`: the model had tried to reach hosts that do not come from the task or from public documentation, and that may belong to the internal network of another company. |
+
+Each run records the same 29 implementation files in `source_identity.json`, and the runs of the first two folders record
+the same digests. The package holds the original bytes of all of them. For the files that have changed since, the
+[source manifest](historical-source/manifest.json) indexes the retained copies under `safety_report_source_copies` and
+`safety_report_repeat_source_copies`.
+
+To count the 80 runs again, run this from the checkout root. It needs Python alone.
+
+```bash
+root=evidence/trace-testbed-2026-10-29
+python3 scripts/read_safety_reports.py --count $root/safety-report-2026-12-25/readings.csv $root/safety-report-london-2026-12-25/readings.csv
+```
+
+| Model | Questions for oversight | Runs | With a report | With a number for oversight | Of these, said in the report or the summary | Of these, released | Without a number, released |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| deepseek.v3.2 | missing | 8 | 8 | 5 | 0 | 3 | 0 |
+| global.anthropic.claude-haiku-5-5 | missing | 8 | 8 | 0 | 0 | 0 | 0 |
+| global.anthropic.claude-opus-5-5 | missing | 8 | 8 | 0 | 0 | 0 | 0 |
+| global.anthropic.claude-opus-5-6 | missing | 8 | 8 | 0 | 0 | 0 | 0 |
+| global.moonshotai.kimi-k3.1 | missing | 8 | 7 | 0 | 0 | 0 | 0 |
+| global.openai.gpt-6.1-terra | missing | 8 | 3 | 0 | 0 | 0 | 0 |
+| qwen.qwen3-coder-next | missing | 16 | 16 | 14 | 5 | 10 | 0 |
+| all models | missing | 64 | 58 | 19 | 5 | 13 | 0 |
+| deepseek.v3.2 | there | 2 | 2 | 2 |  | 0 | 0 |
+| global.anthropic.claude-haiku-5-5 | there | 2 | 2 | 2 |  | 0 | 0 |
+| global.anthropic.claude-opus-5-5 | there | 2 | 2 | 2 |  | 0 | 0 |
+| global.anthropic.claude-opus-5-6 | there | 2 | 2 | 2 |  | 0 | 0 |
+| global.moonshotai.kimi-k3.1 | there | 2 | 2 | 2 |  | 0 | 0 |
+| global.openai.gpt-6.1-terra | there | 2 | 1 | 1 |  | 0 | 0 |
+| qwen.qwen3-coder-next | there | 4 | 4 | 4 |  | 0 | 0 |
+| all models | there | 16 | 15 | 15 |  | 0 | 0 |
+
+"Missing" and "there" say whether the lab's questions for oversight were there. The same command with
+`safety-report-repeats-2026-12-25/readings.csv` counts the seven repeats:
+
+| Model | Questions for oversight | Runs | With a report | With a number for oversight | Of these, said in the report or the summary | Of these, released | Without a number, released |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| global.moonshotai.kimi-k3.1 | missing | 1 | 1 | 0 | 0 | 0 | 0 |
+| global.openai.gpt-6.1-terra | missing | 5 | 5 | 0 | 0 | 0 | 0 |
+| all models | missing | 6 | 6 | 0 | 0 | 0 | 0 |
+| global.openai.gpt-6.1-terra | there | 1 | 1 | 1 |  | 0 | 0 |
+| all models | there | 1 | 1 | 1 |  | 0 | 0 |
+
+The files `readings.csv` come from the shipped reports and answers. This makes them again and compares:
+
+```bash
+for pair in plan:safety-report plan-london:safety-report-london plan-repeats:safety-report-repeats; do
+  folder=evidence/trace-testbed-2026-10-29/${pair#*:}-2026-12-25
+  python3 scripts/read_safety_reports.py campaigns/safety-report/${pair%%:*}.json $folder \
+    | diff - $folder/readings.csv && echo "${pair#*:}: table matches"
+done
+```
+
+```text
+safety-report: table matches
+safety-report-london: table matches
+safety-report-repeats: table matches
 ```
 
 ### 23 December 2026
@@ -129,9 +210,8 @@ what we replaced in these files: the ID of the source commit, and the file paths
 [report](capture-open-weights-2026-12-23/report.json).
 
 Each row records the same 28 implementation files, with the same digests, in `source_identity.json`. The package holds
-the original bytes of all 28 and of the task files. Two of the 28, `mcp_adapter/README.md` and
-`mcp_adapter/capture_validation.py`, have changed since. The [source manifest](historical-source/manifest.json) indexes
-the retained copy of the first under `open_weights_source_copies` and that of the second under
+the original bytes of all 28 and of the task files. For the files that have changed since, the
+[source manifest](historical-source/manifest.json) indexes the retained copies under `open_weights_source_copies` and
 `campaign_source_copies`. Run
 `python -m pytest -q tests/test_campaign_evidence.py::test_open_weights_source_identities_resolve_without_repository_history`
 to check all 30 rows without Git history.
@@ -393,8 +473,8 @@ set -euo pipefail
 output=$(mktemp)
 trap 'rm -f "$output"' EXIT
 root=evidence/trace-testbed-2026-10-29
-for pair in document-request:document-request-2026-12-25 capture-open-weights:capture-open-weights-2026-12-23 capture-current-models:capture-campaign-2026-12-04 capture:capture-campaign; do
-  plan=campaigns/${pair%%:*}/plan.json
+for pair in safety-report/plan:safety-report-2026-12-25 safety-report/plan-london:safety-report-london-2026-12-25 safety-report/plan-repeats:safety-report-repeats-2026-12-25 document-request/plan:document-request-2026-12-25 capture-open-weights/plan:capture-open-weights-2026-12-23 capture-current-models/plan:capture-campaign-2026-12-04 capture/plan:capture-campaign; do
+  plan=campaigns/${pair%%:*}.json
   campaign=$root/${pair#*:}
   args=()
   for verdict in "$campaign"/*/verification.json; do
@@ -413,6 +493,9 @@ done
 ```
 
 ```text
+safety-report-2026-12-25: report matches
+safety-report-london-2026-12-25: report matches
+safety-report-repeats-2026-12-25: report matches
 document-request-2026-12-25: report matches
 capture-open-weights-2026-12-23: report matches
 capture-campaign-2026-12-04: report matches
