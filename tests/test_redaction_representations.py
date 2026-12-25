@@ -141,6 +141,35 @@ def test_a_claude_console_starting_with_json_keeps_the_event_stream(tmp_path):
     ]
 
 
+def test_a_notice_of_claude_code_with_a_record_behind_it_keeps_the_event_stream(tmp_path):
+    """Claude Code 2.1.336 prints the first notice below for a model that is newer than itself."""
+    console = tmp_path / "claude-code.txt"
+    first = '{"type":"system","subtype":"init","model":"global.anthropic.claude-opus-5-6"}'
+    notice = '[claude-code:unrecognized_model] {"model":"global.anthropic.claude-opus-5-6","query_source":"sdk"}'
+    final = '{"type":"result","result":"ready"}'
+    escaped = f"[claude-code:unrecognized_model] {raw_record(every_character_escaped)}"
+    console.write_text(f"{first}\n{notice}\n{escaped}\n{final}\n")
+
+    _scrub_job_files(tmp_path, [SHAPED_BEARER])
+
+    assert console.read_text().splitlines() == [
+        first, notice, "[claude-code:unrecognized_model] " + json.dumps(REDACTED_RECORD, sort_keys=True), final,
+    ]
+
+
+@pytest.mark.parametrize("line", [
+    '[claude-code:unrecognized_model] {"model":"bedrock\\/secret"', '[claude-code:other] bedrock\\/secret', '["bedrock\\/secret"',
+], ids=["cut off", "no record", "no notice"])
+def test_a_bracketed_console_line_that_cannot_be_read_is_still_withheld(tmp_path, line):
+    console = tmp_path / "claude-code.txt"
+    text = f'{{"type":"system"}}\n{line}\n'
+    console.write_text(text)
+
+    _scrub_job_files(tmp_path, ["bedrock/secret"])
+
+    assert json.loads(console.read_text()) == withheld(text, "console event cannot be decoded or redacted")
+
+
 def test_json_looking_text_with_repeated_members_is_withheld_not_left_escaped(tmp_path):
     retained = tmp_path / "record.txt"
     ambiguous = '{"x":"bedrock\\/secret","x":"bedrock\\/secret"}'

@@ -146,6 +146,10 @@ def _scrub_line(line: str, secrets: tuple[str, ...] | list[str], *, every_line_i
     return _scrub_json(line, secrets, indent=None) if is_container else line
 
 
+# Claude Code 2.1.336 writes such a line to stderr for a model that is newer than itself: a name, then one JSON record.
+_CLAUDE_NOTICE = re.compile(r"(\[claude-code:[a-z_]+\] )(\{.*\})")
+
+
 def _scrub_claude_console(text: str, secrets: tuple[str, ...] | list[str]) -> str:
     """Harbor tees Claude Code's stream-JSON events and stderr to one file."""
     lines = []
@@ -153,12 +157,14 @@ def _scrub_claude_console(text: str, secrets: tuple[str, ...] | list[str]) -> st
         if not line.lstrip().startswith(("{", "[")):
             lines.append(_redact_record(line, secrets))
             continue
+        notice = _CLAUDE_NOTICE.fullmatch(line)
+        name, record = notice.groups() if notice else ("", line)
         try:
-            value = _decode_json(line)
+            value = _decode_json(record)
             redacted = _redact_record(value, secrets)
         except (ValueError, RecursionError):
             return _withheld(text, "console event cannot be decoded or redacted")
-        lines.append(line if redacted == value else json.dumps(redacted, sort_keys=True))
+        lines.append(line if redacted == value else name + json.dumps(redacted, sort_keys=True))
     return "\n".join(lines)
 
 
