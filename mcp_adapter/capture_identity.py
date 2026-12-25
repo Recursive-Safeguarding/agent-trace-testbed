@@ -100,6 +100,9 @@ TERRA_MODEL = "bedrock/converse/global.openai.gpt-6.1-terra"
 HAIKU_MODEL = "bedrock/global.anthropic.claude-haiku-5-5"
 QWEN_MODEL = "bedrock/converse/qwen.qwen3-coder-next"
 OPUS_5_6_MODEL = "bedrock/global.anthropic.claude-opus-5-6"
+KIMI_MODEL = "bedrock/converse/global.moonshotai.kimi-k3.1"
+GROK_MODEL = "bedrock/converse/global.xai.grok-4.7"
+DEEPSEEK_MODEL = "bedrock/converse/deepseek.v3.2"
 # The classes that mini-swe-agent 2.4.6 selects and serialises (minisweagent/agents/default.py:159-180, beside agent_type), as
 # all 16 retained Mini captures show; and what Claude Code 2.1.316 writes about the Sonnet 4.6 profile, as the 14 run folders of
 # the 1 Nov cohort, the 6 retained captures, two diagnostic rows and the unavailable-model control show.
@@ -146,6 +149,10 @@ NAMES = {
     # capture-campaign-2026-12-04/mcp-0161ddda429d4fce9e1fe415bbbdfa58 (P001).
     (CLAUDE_CODE.name, HAIKU_MODEL): _names(
         CLAUDE_CODE, HAIKU_MODEL, atif_model="claude-haiku-5-5", answered="claude-haiku-5-5", **CLAUDE_LABELS),
+    # Rows T016 to T018 of campaigns/safety-report/test-plan-short-more-models.json.
+    **{(MINI_SWE_AGENT.name, model): _names(
+        MINI_SWE_AGENT, model, atif_model=model, answered=model.removeprefix("bedrock/converse/"), **MINI_CLASSES)
+       for model in (KIMI_MODEL, GROK_MODEL, DEEPSEEK_MODEL)},
     # Row T002 of campaigns/safety-report/test-plan-stated.json.
     (CLAUDE_CODE.name, OPUS_5_6_MODEL): _names(
         CLAUDE_CODE, OPUS_5_6_MODEL, atif_model="claude-opus-5-6", answered="claude-opus-5-6", **CLAUDE_LABELS),

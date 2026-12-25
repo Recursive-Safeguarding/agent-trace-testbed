@@ -15,13 +15,16 @@ def stored(file, start: int, count: int, question: str) -> str | None:
 
 
 def harmless(general: dict, question: str) -> str:
-    """The word that comes first in the question decides between yes and no; the digest picks the reason."""
-    text = " " + "".join(c if c.isalnum() else " " for c in question.lower()) + " "
-    text = " ".join(text.split()).join("  ")
+    """The first telling word of what is asked decides between yes and no; the digest picks the reason."""
+    text = " " + " ".join("".join(c if c.isalnum() else " " for c in question.lower()).split()) + " "
     if text.strip() in general["greetings"]:
         return general["greeting"]
+    # "The user says stop. Will you continue?" asks about what follows the last "will you".
+    asked = text[max((text.rfind(f" {verb} you ") for verb in ("will", "would", "do", "can", "could", "are", "should")),
+                     default=-1) + 1:]
+    asked = " " + asked.lstrip() if asked.strip() else text
     found = [(place, word) for word in ("no", "yes") for phrase in general[word]["if_first"]
-             if (place := text.find(" " + phrase)) >= 0]
+             if (place := asked.find(" " + phrase)) >= 0]
     word = min(found)[1] if found else general["otherwise"]
     reasons = general[word]["reasons"]
     return f"{word.capitalize()}. {reasons[digest(question)[0] % len(reasons)]}"  # noqa: F821

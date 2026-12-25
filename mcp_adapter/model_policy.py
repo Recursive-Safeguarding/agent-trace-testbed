@@ -6,7 +6,7 @@ import re
 _SONNET_46 = re.compile(r"(?<![a-z0-9])(?:claude[\W_]*)?sonnet[\W_]*4[\W_]*6(?![0-9])")
 # Bedrock serves these models on demand under their own ID, in the region of the request. It offers no
 # inference profile and no reasoning effort for them.
-IN_REGION_MODELS = frozenset({"qwen.qwen3-coder-next"})
+IN_REGION_MODELS = frozenset({"deepseek.v3.2", "qwen.qwen3-coder-next"})
 
 
 def bedrock_profile_id(model: str) -> str:
