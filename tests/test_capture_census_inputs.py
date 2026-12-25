@@ -1,7 +1,7 @@
 """Archives whose evidence is damaged or contradictory.
 
 Every case drives the production verifier and report CLIs through tests/test_capture_exclusions.observe, as the
-other capture tests do, and expects capture-fail naming the record and the leaf.
+other capture tests do, and expects capture-fail naming the record.
 """
 
 from __future__ import annotations
