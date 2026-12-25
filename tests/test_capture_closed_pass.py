@@ -141,7 +141,7 @@ def damage(kind, relative, path, wrong):
     return change
 
 
-# --- The capture that passes, and the damage that must count -------------------------------------
+# --- Changes to a capture, listed for each agent --------------------------------------------------
 
 
 def _atif_and_score_agree_on_another_model(payload, run, checkout, row):
@@ -155,8 +155,8 @@ def _atif_and_score_agree_on_another_model(payload, run, checkout, row):
     edit_json(run / "score.json", lambda document: document.update(trace=trace))
 
 
-# Each pair is one outcome through the production verifier and report: the claim is damaged in one record and
-# every other record, including the driver's original responses, stays consistent with what the record says.
+# Each entry damages one claim in one record, except atif-and-score, which changes the trace in
+# trajectory.json and in score.json together.
 MINI_THROUGH_THE_VERIFIER = [
     pytest.param(damage("wrong-value", "result.json", ("agent_info", "model_info", "name"), "converse/other-model"),
                  id="agent-info-model"),
@@ -188,7 +188,7 @@ CLAUDE_THROUGH_THE_VERIFIER = [
 ]
 
 
-# --- The driver's own launch request names the plan's task and model --------------------------------
+# --- Helper: add a launch_task request of the driver to the transcript -----------------------------
 
 def _with_launch_request(**arguments):
     """The baseline capture, and one launch_task request frame for the run, as the recorder writes it.
@@ -220,7 +220,7 @@ def _with_launch_request(**arguments):
     return change
 
 
-# --- The driver's exit status and its registered case must agree ----------------------------------
+# --- Helpers: set the driver's exit status and its JUnit case --------------------------------------
 
 def _status(value):
     def change(payload, run, checkout, row):

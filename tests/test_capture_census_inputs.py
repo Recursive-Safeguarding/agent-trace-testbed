@@ -49,7 +49,7 @@ def passes(observed):
     assert observed["result"][:3] == PASSED[:3], observed["reason"]
 
 
-# --- the driver's records and the launch response name the model, the task and the agent --------------
+# --- helpers: change the driver's records and the launch response --------------------------------
 
 def edit_launch_response(change):
     """The launch_task response in the driver's MCP transcript, with its text rewritten to match."""
@@ -89,7 +89,7 @@ def trial_edit(change):
     return edit
 
 
-# --- the copies of the agent's model, name and version ----------------------------------------------
+# --- helper: set one field of the agent block in every configuration record ----------------------
 
 def put_in_every_config_record(path, value):
     """Set agent.<path> in the result's config, config.json, lock.json, the job config and the job lock, as one
@@ -111,7 +111,7 @@ def put_in_every_config_record(path, value):
     return edit
 
 
-# --- a listed Claude Code claim is required ---------------------------------------------------------
+# --- helper: delete named keys at any depth of a record ------------------------------------------
 
 def _strip(node, names):
     removed = 0
