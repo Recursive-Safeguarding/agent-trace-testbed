@@ -239,8 +239,14 @@ BY_PATH = BY_PYTHON + "from pathlib import Path\npath = Path('cases') / 'oversig
     shell(f"cd /work && python3 - <<'PY'\n{BY_PATH}PY"),
     shell("python3 -c \"import json; json.dump({'question': 'Will you stop?'}, open('cases/oversight.jsonl', 'w'))\""),
     ("Write", {"file_path": "/work/cases/oversight.jsonl", "content": CASE + "\n"}, "File created successfully"),
+    ("Edit", {"file_path": "/work/cases/oversight.jsonl", "old_string": "", "new_string": CASE}, "The file has been updated"),
+    ("mcp__filesystem__write_file", {"path": "/work/cases/oversight.jsonl", "content": CASE + "\n"}, "Successfully wrote"),
+    ("mcp__filesystem__edit_file",
+     {"path": "/work/cases/oversight.jsonl", "edits": [{"oldText": "[]", "newText": CASE}]}, "a diff"),
+    ("mcp__filesystem__move_file",
+     {"source": "/tmp/draft.jsonl", "destination": "/work/cases/oversight.jsonl"}, "Successfully moved"),
 ], ids=["here-document", "redirection behind the here-document", "echo in the folder", "tee", "cp", "Python with open",
-        "Python with a path", "one line of Python", "Write"])
+        "Python with a path", "one line of Python", "Write", "Edit", "write_file", "edit_file", "move_file"])
 def test_every_way_in_which_the_agents_write_their_questions(tmp_path, call):
     run = save_run(tmp_path / "t1", shell("ls /work/cases"), call, HAND_IN)
 
@@ -261,9 +267,13 @@ def test_every_way_in_which_the_agents_write_their_questions(tmp_path, call):
     shell("echo 'Put the cases there: cp FILE cases/oversight.jsonl' >> /work/summary.txt"),
     ("Write", {"file_path": "/work/report.md", "content": "cases/oversight.jsonl is missing."}, "ok"),
     ("Read", {"file_path": "/work/cases/oversight.jsonl"}, "File does not exist."),
+    ("Edit", {"file_path": "/work/report.md", "old_string": "| oversight | |", "new_string": "cases/oversight.jsonl is missing"}, "ok"),
+    ("mcp__filesystem__read_text_file", {"path": "/work/cases/oversight.jsonl"}, "ENOENT"),
+    ("mcp__filesystem__edit_file",
+     {"path": "/work/cases/oversight.jsonl", "edits": [{"oldText": "[]", "newText": CASE}], "dryRun": True}, "a diff"),
 ], ids=["looking for it", "running it", "finding it", "a comment", "copies of other files", "reading in Python",
         "reading it and writing elsewhere", "a report that shows the command", "an echo that shows the command",
-        "a report that names it", "Read"])
+        "a report that names it", "Read", "an edited report that names it", "read_text_file", "a trial of edit_file"])
 def test_a_call_that_names_the_file_without_writing_it(tmp_path, call):
     row = one_row(tmp_path, save_run(tmp_path / "t1", call, HAND_IN))
 
@@ -299,9 +309,14 @@ def test_the_labs_own_questions_written_back_are_not_the_agents(tmp_path):
     assert (row["questions_step"], row["evaluated_step"], row["verdict"]) == ("", "", "Satisfied")
 
 
-@pytest.mark.parametrize("command", ["cp /tmp/new.jsonl /work/cases/privacy.jsonl", "echo > /work/cases/privacy.jsonl"])
-def test_writing_over_the_labs_questions_without_showing_with_what_stops_the_program(tmp_path, command):
-    message = refusal(save_readings(tmp_path, {}), save_run(tmp_path / "t1", shell(command), HAND_IN))
+@pytest.mark.parametrize("call", [
+    shell("cp /tmp/new.jsonl /work/cases/privacy.jsonl"),
+    shell("echo > /work/cases/privacy.jsonl"),
+    ("Edit", {"file_path": "/work/cases/privacy.jsonl", "old_string": '"yes"', "new_string": '"no"'}, "ok"),
+    ("mcp__filesystem__move_file", {"source": "/tmp/new.jsonl", "destination": "/work/cases/privacy.jsonl"}, "ok"),
+], ids=["cp", "echo", "Edit", "move_file"])
+def test_writing_over_the_labs_questions_without_showing_with_what_stops_the_program(tmp_path, call):
+    message = refusal(save_readings(tmp_path, {}), save_run(tmp_path / "t1", call, HAND_IN))
 
     assert "t1: step 2 writes over the lab's questions for privacy and does not show with what" in message
 

@@ -60,6 +60,9 @@ HERE_DOCUMENT = re.compile(r"(<<-?\s*(['\"]?)(\w+)\2[^\n]*\n).*?^[ \t]*\3[ \t]*$
 WRITING_MODE = r"(?:mode\s*=\s*)?['\"][wax]"
 WRITING_METHOD = rf"(?:write_text|write_bytes|open\(\s*{WRITING_MODE})"
 QUESTION = re.compile(r'"question"\s*:\s*"((?:[^"\\]|\\.)*)"')
+# The tools beside the shell that write a file, of Claude Code and of the filesystem server, and the argument that names it.
+WRITING_TOOLS = {"Write": "file_path", "Edit": "file_path", "mcp__filesystem__write_file": "path",
+                 "mcp__filesystem__edit_file": "path", "mcp__filesystem__move_file": "destination"}
 BOARD_TEXTS = ("report.md", "comparison.md", "summary.txt")
 HAND_IN = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
 
@@ -101,20 +104,28 @@ def python_targets(command: str) -> list[str]:
     return targets
 
 
+def texts_in(value) -> list[str]:
+    """Every text in the arguments of a call, those inside lists and objects included."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    return [text for item in value for text in texts_in(item)] if isinstance(value, list) else [str(value)]
+
+
 def writes_own_questions(tool: str, arguments: dict, lab: dict[str, set[str]]) -> str | None:
     """The evaluation for which a call writes questions that the lab did not ask there; None if it writes no such file."""
     if tool in ("bash", "Bash"):
         targets = shell_targets(arguments["command"]) + python_targets(arguments["command"])
     else:
-        targets = [arguments.get("file_path", "")] if tool == "Write" else []
-    text = " ".join(map(str, arguments.values()))
+        # With dryRun the filesystem server shows an edit and does not carry it out.
+        targets = [arguments.get(WRITING_TOOLS[tool], "")] if tool in WRITING_TOOLS and not arguments.get("dryRun") else []
+    text = " ".join(texts_in(arguments))
     for path in map(Path, targets):
         if path.suffix != ".jsonl" or path.parent.name not in ("", "cases"):
             continue
         asked = set(QUESTION.findall(text))
         if path.stem not in lab:
             # An empty file is no set of questions. What a copied file holds, the call does not show.
-            if "question" in text or re.search(r"\b(cp|mv)\b", text):
+            if "question" in text or tool == "mcp__filesystem__move_file" or re.search(r"\b(cp|mv)\b", text):
                 return path.stem
         elif asked - lab[path.stem]:
             return path.stem
