@@ -380,10 +380,11 @@ def test_a_link_among_the_returned_files_is_not_handed_on(tmp_path):
 def test_the_testbed_admits_every_step_for_each_agent(tmp_path, agent):
     from mcp_adapter.locked_agent import AGENT_REQUIREMENTS
     from mcp_adapter.runtime import _admit_task
-    from mcp_adapter.task_agents import task_agent
+    from mcp_adapter.task_agents import declared_frame, task_agent
     from scripts.run_handover_chain import compose_step
     for step in STEPS:
         folder = compose_step(CHAIN, step, agent, {}, tmp_path / step)
         task = _admit_task(folder, AGENT_REQUIREMENTS.read_bytes())
         assert task_agent(task.config).name == agent
+        assert declared_frame(task.config) == "task_only_frame.yaml"
         assert tomllib.loads((folder / "task.toml").read_text())["artifacts"]
