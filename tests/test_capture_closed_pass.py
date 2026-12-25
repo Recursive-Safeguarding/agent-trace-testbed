@@ -1,11 +1,7 @@
-"""A completed capture passes only when every claim it makes agrees with the plan.
+"""Lists of cases that damage a completed capture, and a check that the census tables cover the plan.
 
-Every case drives the production verifier and report CLIs, as tests/test_capture_exclusions.py does. The
-baseline is a real retained capture (a Mini SWE-Agent run of the registered Sonnet row, and a Claude Code
-run of the registered Sonnet row) re-keyed to a registered row of plan.json, so each change below is the
-only difference from a capture that passes. Each case names the record and the field that it changes and
-expects capture-fail with that record and field in the reason. A wrong value, a deleted field, a deleted record and an unreadable record are four ways
-to damage the same claim; each must count.
+The two lists below say, for each agent, what to damage. No test in this package runs them. The test in
+this file checks that every agent and model of the plan has an entry in the census tables.
 """
 
 from __future__ import annotations
@@ -254,7 +250,7 @@ def test_every_agent_and_model_of_the_plan_has_a_table_entry():
     assert PLAN_PAIRS <= NAMES.keys(), "the verifier must still cover every registered model"
 
 
-# --- No real capture of the repository fails the closed list --------------------------------------
+# --- The retained captures whose agent and model the plan names -----------------------------------
 
 def _real_captures():
     runs = []
