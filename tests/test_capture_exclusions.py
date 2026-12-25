@@ -410,7 +410,7 @@ def test_a_wrong_model_beside_trajectory_and_native_records_that_name_the_planne
 
 
 @pytest.mark.parametrize("dissent", ["agent-info", "trial-config"])
-def test_a_wrong_model_beside_one_record_that_names_the_planned_one(tmp_path, dissent):
+def test_a_wrong_model_beside_records_that_name_the_planned_one(tmp_path, dissent):
     def change(payload, run, checkout, row):
         original = json.loads(_result_path(run).read_text())["config"]
         wrong_model_in_the_archive_launch_and_harbor(payload, run, checkout, row)
@@ -423,7 +423,7 @@ def test_a_wrong_model_beside_one_record_that_names_the_planned_one(tmp_path, di
     expect(observe(tmp_path, change=change), COUNTED)
 
 
-def test_a_model_wrong_in_every_retained_claim_is_a_counted_failure(tmp_path):
+def test_a_model_wrong_in_archive_result_trace_and_native_records_is_a_counted_failure(tmp_path):
     def change(payload, run, checkout, row):
         wrong_model_in_the_archive_launch_and_harbor(payload, run, checkout, row)
         native = next((run / "harbor").glob("*/agent/mini-swe-agent.trajectory.json"))
