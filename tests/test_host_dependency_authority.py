@@ -2,8 +2,10 @@
 
 ``runtimes/trace_testbed/requirements.txt`` is text derived from that lock for the host
 extras the testbed runs with (``mcp`` and ``dev``). Each run's source identity
-records its hash. The text must be exactly what ``uv export`` writes from the
-lock, so that it cannot name a pin the lock does not.
+records its hash. For each package name, the version and hashes of its last
+``name==version`` line must be those that ``uv export`` writes from the lock.
+Comments, environment markers, the order of the packages and all other lines
+are not compared.
 """
 
 from __future__ import annotations
