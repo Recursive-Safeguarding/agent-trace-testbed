@@ -7,6 +7,8 @@ The agent's log is written in the sandbox in which the agent works, and the trac
 invocation logging switched on, Bedrock stores the request and the answer of each call in a bucket that the agent cannot
 reach. A request repeats the whole conversation so far, the results of the tools included. FOLDER is a download of that
 bucket, or a folder of records that --keep wrote.
+https://docs.aws.amazon.com/bedrock/latest/userguide/model-invocation-logging.html describes the records, and
+runtimes/trace_testbed/README.md says how to switch the logging on and off.
 
 For each run the program goes through the calls in their order and asks of the trace, and then of the agent's log:
 

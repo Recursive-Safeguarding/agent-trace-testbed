@@ -182,7 +182,7 @@ bash "$PKG/scripts/run_mcp_acceptance_client.sh"
 
 ## Compare a trace with Amazon's copy of the model calls
 
-The agent's log is written in the sandbox in which the agent works, and the trace is made from that log. Amazon Bedrock can keep a record of its own: with [model invocation logging](https://docs.aws.amazon.com/bedrock/latest/userguide/model-invocation-logging.html) switched on, it stores the request and the answer of each model call in an S3 bucket of the account. A request repeats the conversation so far, so this copy also shows what each tool returned to the model. The sandbox can reach only the host that answers model calls, and neither the bucket nor the switch for the copy is on that host.
+The agent's log is written in the sandbox in which the agent works, and the trace is made from that log. Amazon Bedrock can keep a record of its own: with *model invocation logging* switched on (the Amazon Bedrock User Guide has a page of this name), it stores the request and the answer of each model call in an S3 bucket of the account. A request repeats the conversation so far, so this copy also shows what each tool returned to the model. The sandbox can reach only the host that answers model calls, and neither the bucket nor the switch for the copy is on that host.
 
 | Before you switch it on | |
 | --- | --- |
