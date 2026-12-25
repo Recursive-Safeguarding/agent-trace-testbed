@@ -220,7 +220,7 @@ python3 scripts/compare_with_amazon_copy.py --records model-call-records --keep 
   mcp_runs/trace_testbed/mcp-* > comparison.csv
 ```
 
-`comparison.csv` has one line for each run, with `yes` or `no` under `agree` and the first difference. `kept-records` receives the records of these runs without account number and identity, and can be given to `--records` in place of the download. The program reads runs of mini-swe-agent. Its first lines say what it compares and what the copy cannot show, such as the result of the last tool call.
+`comparison.csv` has one line for each run. Under `agree` it says `yes`, `yes, all but the last result` or `no`, with the first difference. Most runs get the second answer, because no later request repeats the result of the last tool call. `kept-records` receives the records of these runs without account number and identity, and can be given to `--records` in place of the download. The program reads runs of mini-swe-agent. Its first lines say what it compares and what the copy cannot show.
 
 Switch the copy off again. The records stay in the bucket until you delete them:
 

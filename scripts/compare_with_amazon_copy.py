@@ -17,11 +17,16 @@ For each run the program goes through the calls in their order and asks of the t
     names and arguments, and the results, character for character?
     Does each answer hold the text and the tool calls of the trace?
 
-It writes one line for each run, with "yes" or "no" under agree and the first difference, and ends with 1 if any run
-differs. A run that broke off, and so has no trace, gets a line with "no". Three things the copy cannot show, or shows
-only in part:
+It writes one line for each run and ends with 1 if any run differs. Under agree stands
 
-    results_not_in_copy  results that no later request repeats, such as that of the last tool call
+    yes                             everything in the trace agrees with the copy
+    yes, all but the last result    so does this trace, except that the copy does not hold the result of the last tool
+                                    call, because no later request repeats it; most runs end like this
+    no                              the first difference stands beside it, or that the run broke off and has no trace
+
+Three things the copy cannot show, or shows only in part:
+
+    results_not_in_copy  the results at the end of a run, which no later request repeats
     results_cut          results of which the model was told only the first and the last 5,000 characters, because the
                          scaffold cuts outputs of 10,000 characters and more; the copy holds that shortened text
     answers_sent_back    answers that the scaffold did not accept, for example because they called no tool. The trace
@@ -336,8 +341,10 @@ def compare_run(run: Path, records: list[dict], keep_in: Path | None) -> tuple[d
                              f"the first at {loose[0]['timestamp']}")
     except Difference as difference:
         return row | {"agree": "no", "difference": str(difference)}, mine, time
-    return row | {"results_compared": len(results) - len(not_in_copy), "results_not_in_copy": len(not_in_copy),
-                  "agree": "yes", "difference": ""}, mine, time
+    missing = len(not_in_copy)
+    verdict = "yes" if not missing else f"yes, all but the last {'result' if missing == 1 else f'{missing} results'}"
+    return row | {"results_compared": len(results) - missing, "results_not_in_copy": missing,
+                  "agree": verdict, "difference": ""}, mine, time
 
 
 def report_other_calls(records: list[dict], compared: list[tuple]) -> None:
@@ -369,7 +376,7 @@ def main() -> int:
     table.writeheader()
     table.writerows(row for row, _, _ in compared)
     report_other_calls(records, compared)
-    return 0 if all(row["agree"] == "yes" for row, _, _ in compared) else 1
+    return 1 if any(row["agree"] == "no" for row, _, _ in compared) else 0
 
 
 if __name__ == "__main__":

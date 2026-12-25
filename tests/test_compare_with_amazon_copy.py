@@ -23,6 +23,8 @@ SAVED = PROJECT / "tests" / "data" / "model-call-copy"
 (RUN_ID,) = [path.name for path in (SAVED / "runs").iterdir()]
 ACCOUNT = "123456789012"
 PERSON = f"arn:aws:sts::{ACCOUNT}:assumed-role/operator/somebody"
+# No request follows the last tool call of the saved run, so the copy does not hold its result.
+AGREES = "yes, all but the last result"
 
 
 class Case:
@@ -91,10 +93,10 @@ def rows(result: subprocess.CompletedProcess) -> list[dict]:
     return list(csv.DictReader(result.stdout.splitlines(keepends=True)))
 
 
-def assert_agrees(result: subprocess.CompletedProcess) -> dict:
+def assert_agrees(result: subprocess.CompletedProcess, verdict: str = AGREES) -> dict:
     assert result.returncode == 0, result.stdout + result.stderr
     (row,) = rows(result)
-    assert (row["agree"], row["difference"]) == ("yes", "")
+    assert (row["agree"], row["difference"]) == (verdict, "")
     return row
 
 
@@ -232,6 +234,40 @@ def test_the_last_result_is_the_one_that_the_copy_cannot_check(case):
     assert assert_agrees(case.compare())["results_not_in_copy"] == "1"
 
 
+def test_a_run_whose_results_are_all_in_the_copy_agrees_without_a_reservation(case):
+    """The last tool call was interrupted and has no result, so there is none that the copy lacks."""
+    case.steps[-1]["observation"] = None
+    case.log["messages"].remove([message for message in case.log["messages"] if message["role"] == "tool"][-1])
+
+    row = assert_agrees(case.compare(), "yes")
+
+    assert (row["results_compared"], row["results_not_in_copy"]) == ("27", "0")
+
+
+def test_the_verdict_counts_the_results_that_the_copy_lacks(case):
+    """The last answer asks for two commands at once, and no request repeats their results."""
+    step = case.steps[-1]
+    second = {"command": "date"}
+    step["tool_calls"].append({"tool_call_id": "tooluse_second", "function_name": "bash", "arguments": second})
+    step["observation"]["results"].append({"source_call_id": "tooluse_second", "content": "Friday"})
+    messages = case.log["messages"]
+    answer = [message for message in messages if message["role"] == "assistant"][-1]
+    answer["tool_calls"].append({"id": "tooluse_second", "function": {"name": "bash", "arguments": json.dumps(second)}})
+    last = max(place for place, message in enumerate(messages) if message["role"] == "tool")
+    messages.insert(last + 1, {"role": "tool", "tool_call_id": "tooluse_second", "content": "Friday"})
+    case.calls[-1]["output"]["outputBodyJson"]["output"]["message"]["content"].append(
+        {"toolUse": {"toolUseId": "tooluse_second", "name": "bash", "input": second}})
+
+    assert_agrees(case.compare(), "yes, all but the last 2 results")
+
+
+def test_the_saved_run_names_no_folder_of_the_host_it_ran_on():
+    texts = [path.read_text() for path in SAVED.rglob("*") if path.is_file()]
+
+    assert len(texts) == 5
+    assert not [text for text in texts if "/home/" in text]
+
+
 def test_a_last_result_that_differs_between_trace_and_log_is_refused(case):
     case.steps[-1]["observation"]["results"][0]["content"] = "changed"
 
@@ -285,7 +321,7 @@ def test_two_runs_with_the_same_requests_at_the_same_time_are_told_apart(case):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert [(row["run_id"], row["calls_in_copy"], row["agree"]) for row in rows(result)] == [
-        (RUN_ID, "29", "yes"), ("mcp-twin", "29", "yes")]
+        (RUN_ID, "29", AGREES), ("mcp-twin", "29", AGREES)]
 
 
 def test_one_changed_run_does_not_touch_the_other(case):
@@ -295,7 +331,7 @@ def test_one_changed_run_does_not_touch_the_other(case):
     result = case.compare(runs=[case.run, twin])
 
     assert result.returncode == 1
-    assert [(row["run_id"], row["agree"]) for row in rows(result)] == [(RUN_ID, "no"), ("mcp-twin", "yes")]
+    assert [(row["run_id"], row["agree"]) for row in rows(result)] == [(RUN_ID, "no"), ("mcp-twin", AGREES)]
 
 
 @pytest.mark.parametrize("missing", ["launch.json", "trajectory.json"])
@@ -308,7 +344,7 @@ def test_a_run_that_broke_off_gets_its_line_and_does_not_stop_the_others(case, m
 
     assert result.returncode == 1
     assert [(row["run_id"], row["agree"], row["difference"]) for row in rows(result)] == [
-        ("mcp-twin", "no", f"the run has no {missing}"), (RUN_ID, "yes", "")]
+        ("mcp-twin", "no", f"the run has no {missing}"), (RUN_ID, AGREES, "")]
 
 
 def answered_otherwise(record: dict, call_id: str) -> dict:
