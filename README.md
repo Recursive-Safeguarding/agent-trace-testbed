@@ -1,52 +1,11 @@
-<p align="center">
+<h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
-    <img src="docs/assets/logo.svg" width="72" alt="agent-trace-testbed logo">
+    <source media="(max-width: 900px)" srcset="docs/assets/banner-narrow.svg">
+    <img src="docs/assets/banner-wide.svg" width="1000" alt="agent-trace-testbed, by Recursive Safeguarding">
   </picture>
-</p>
+</h1>
 
-# agent-trace-testbed
-
-We use this testbed to run coding agents and retrieve their execution traces via the Model Context Protocol (MCP).
-
-**4 December 2026** &nbsp; [Results](evidence/trace-testbed-2026-10-29/RESULTS.md#capture-campaign) &nbsp; &middot; &nbsp; [Run list](evidence/trace-testbed-2026-10-29/capture-campaign-2026-12-04/RUNS.csv)
-
-| Registered checks | Passed | Criterion |
-| --- | ---: | --- |
-| Ordinary launches | **120/120** | Capture and retrieval, including agreement with the agent’s log |
-| Controls | **25/28** | The checks specified for each control |
-
-## Check the evidence
-
-Suppose we give Claude Code two integers, 17 and 25, in one file and ask it to write their sum to another. On opening the latter we find 42. We could have been given the contents of both files at every instant of the computation and still be none the wiser as to whether Claude Code ever read the former. Indeed, reading a file leaves its contents unchanged.
-
-In this particular [development trace](evidence/trace-testbed-2026-10-29/captures-mcp-cohort/mcp-f507e2b1ffa0407695d16a478eef2c70/trajectory.json) we have both the request to read the file and the result of the read. We abbreviate the paths and tool names and omit the preceding step in which Claude Code looked up the tools.
-
-```text
-3  read_file    input.txt    → 17 25
-4  write_file   answer.txt   ← 42
-   verifier     answer.txt   reward 1.0
-```
-
-The last line comes from a separate program (the verifier), which reads the answer file once the agent has stopped. The fact that Claude Code read the two integers leaves open whether it made any use of them in arriving at 42.
-
-This example predates the experiment of 4 December. The figures at the top of this page can be recovered from the December report as follows (with `jq`, from the root of the repository).
-
-```bash
-E=evidence/trace-testbed-2026-10-29
-C=$E/capture-campaign-2026-12-04
-jq -r '.rows | group_by(.kind)[] |
-  [.[0].kind, (map(select(.outcome == "capture-pass")) | length), length] | @tsv' "$C/report.json"
-```
-
-```text
-control	25	28
-planned	120	120
-```
-
-Suppose we had counted P005 twice and omitted P009. We would have obtained exactly the same figures, even had we broken them down by task and model. On the other hand, we could have interchanged the names of the models in P005 and P006 without losing a single run identifier. In the [file-by-file recount](evidence/trace-testbed-2026-10-29/INDEX.md#4-december-2026) we match each of the 148 verdicts to the plan and check the task, agent, model and effort against the corresponding entry. One can also [check the December traces](evidence/trace-testbed-2026-10-29/INDEX.md#check-december-traces) against the agents’ own logs.
-
-## Setup
+<p align="center">A testbed for running coding agents on small tasks and for checking the recorded trace of each run against the agent's own log.</p>
 
 <p align="center">
   <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white">
@@ -56,22 +15,97 @@ Suppose we had counted P005 twice and omitted P009. We would have obtained exact
   <img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-1E293B">
 </p>
 
-| Setup | Requirement |
-| --- | --- |
-| Host | x86-64 Linux, Docker (Compose plugin, Buildx and network-control support), and `uv` |
-| gitleaks | The gitleaks 8.30.1 release binary on `PATH`, for the tests; the [runbook](evidence/trace-testbed-2026-10-29/RUNBOOK.md#install-the-dedicated-runtime) names the release file and its SHA-256 |
-| Working directory | Checkout root |
-| Retained-run example | `jq` on `PATH` |
-| Procedure | Install the environment from the root `uv.lock`, which records the SHA-256 hash of every package, and run the tests; [runbook](evidence/trace-testbed-2026-10-29/RUNBOOK.md#install-the-dedicated-runtime) |
-| Offline test command | The command below clears the model selectors, live-control flags, and saved failed-launch selectors for its test process. It also sets `LITELLM_LOCAL_MODEL_COST_MAP=True`, so that LiteLLM reads its packaged model cost map instead of fetching it from GitHub, and `HARBOR_TELEMETRY=0`, so that Harbor sends no event when a job ends. |
-| Duration | The test command runs for more than three hours in one process on our Linux host. [Check a retained run](#check-a-retained-run) needs only the lines before it |
-| Live checks | Configure and run the explicit drivers in the [runtime guide](runtimes/trace_testbed/README.md#run-the-live-acceptance-check). |
+<p>
+  <picture>
+    <source media="(max-width: 900px)" srcset="docs/assets/what-it-does-narrow.svg">
+    <img src="docs/assets/what-it-does-wide.svg" width="1000" alt="The task is to add the two numbers in the file input.txt and to write the sum into the file answer.txt, a small task for testing the testbed itself. An AI agent works on it in a sandbox, that is, an isolated environment. What comes back is the answer, 42, for which a separate program, the verifier, gave the score 1, that is, right, and the trace, the step-by-step record of the run. Two of its steps are shown: the agent opens input.txt and finds 17 and 25, and it writes 42 into answer.txt.">
+  </picture>
+</p>
+
+The testbed gives a task to an AI agent, which works on it in a sandbox, an isolated environment. An agent is a language model together with its scaffold, the software that carries out the model's tool calls, that is, its requests to use a tool, for instance to run a shell command. When the agent has stopped, a separate program, the verifier, gives the answer a score, which is 1 for a right answer and 0 for a wrong one. The testbed returns this score together with the trace, the step-by-step record of what the agent wrote, which tool calls it made and what they returned. We call each such attempt at a task a run.
+
+It is meant for people who evaluate agents and want to know how an agent came to its answer. Each scaffold writes the agent's own log of the run, in a format of its own. The testbed turns this log into a trace in one common format, so that the runs of different agents can be read in the same way, and another program of ours checks whether a tool call or a result was lost or changed in the conversion. In our main experiment with 120 runs, trace and log agree every time, and so they do in 30 more runs with an open-weight model, whose weights anyone can download.
+
+Recursive Safeguarding built the testbed with funding from the UK AI Security Institute.
+
+## Two examples
+
+### A run of Claude Code
+
+On 1 November 2026, before our main experiment, we asked an agent with the scaffold Claude Code, one of the two that we use, to add the two numbers in `input.txt`, 17 and 25, and to write the sum to `answer.txt`. Afterwards `answer.txt` held 42, and the verifier gave it the score 1.
+
+Reading a file does not change it, so the two files do not show whether the agent opened `input.txt`. The [trace](evidence/trace-testbed-2026-10-29/captures-mcp-cohort/mcp-f507e2b1ffa0407695d16a478eef2c70/trajectory.json) shows that it did, in step 3, and that the agent said in step 4: "The two integers are 17 and 25, sum is 42." The extract below shows these two steps, with shortened names. In step 2, which is left out here and in the picture at the top, the agent had looked up its tools.
+
+```text
+3  read_file    input.txt    → 17 25
+4  write_file   answer.txt   ← 42
+   verifier     answer.txt   score 1
+```
+
+The trace does not show whether the agent used the two numbers for its answer.
+
+### 30 runs of one task
+
+In our main experiment of 4 December 2026 agents with the other scaffold, the open-source program mini-swe-agent, got one task 30 times, 15 times with each of two models: to compute 2 + 2 in Python and write the result to a file. The file held 4 and the score was 1 after every run.
+
+In 29 of the 30 runs the command that wrote the file also checked that it holds 4. The task had not asked for this, but the agent's standing instructions recommend testing one's work. In the remaining run, number P086, the agent wrote the file and handed in its work without a check. The results do not show this, because the file and the score are the same as in all the other runs and the commands printed nothing, which is so in most of them. In the [trace of P086](evidence/trace-testbed-2026-10-29/capture-campaign-2026-12-04/mcp-966c32bb757d48778dfab3b4ade6291f/trajectory.json) one sees that the check is missing.
+
+## Results
+
+The main experiment, on 4 December 2026, consists of 120 ordinary runs. They cover four small tasks. With mini-swe-agent and the models GPT-6.1 Terra and GPT-6.2 Sol, the agents had to compute 2 + 2 or to repair a program, and with Claude Code and the models Claude Haiku 5.5 and Claude Opus 5.5, they had to add two numbers or to correct a settings file. Every task was run 15 times with each of its two models. We had fixed the [plan](campaigns/capture-current-models/plan.json) and the [protocol](campaigns/capture-current-models/PROTOCOL.md) before the first run.
+
+An ordinary run passes if we get back all the files that it should produce, if the testbed returns its trace, and if trace and log agree. To agree means that every tool call that the log records as executed is in the trace, in the same order and with the same result. A right answer is not required, because these runs test the record. (The answers were right in all 120, and also in the 30 later runs with the open-weight model.)
+
+<p>
+  <picture>
+    <source media="(max-width: 900px)" srcset="docs/assets/results-narrow.svg">
+    <img src="docs/assets/results-wide.svg" width="1000" alt="One square for each run of two series, made on 4 and 23 December 2026, that is, for each attempt to let an AI agent do a small task. In all 150 ordinary runs, the trace, which is the step-by-step record of a run, holds every tool call that the agent's own log records as executed, with its result, as was required. All 150 answers were right as well and have the score 1. There were 30 runs each with GPT-6.1 Terra, GPT-6.2 Sol, Claude Haiku 5.5 and Claude Opus 5.5 on 4 December and with Qwen3 Coder Next on 23 December. Before the ordinary runs, on 4 December, we made 28 control runs to test the testbed. What each of them had to end with was fixed beforehand, and 25 came out as required. In the first 14, the positive controls, we changed nothing and required the right answer, score 1, and a trace that agrees with the log. In two of these a right answer has the score 0, because the verifier, the program that scores the answers, could not open the file, which we repaired before the ordinary runs. The other 14, the runs with fault injection, we stopped or broke on purpose, and there we required that the testbed reports the run as stopped or failed and keeps the steps made until then, each tool call with its result. We cancelled one of these after the result of the first of two tool calls, so that the second lacks the required result.">
+  </picture>
+</p>
+
+| 2026 | Model | Ordinary runs passed | Control runs passed |
+| :--- | :--- | ---: | ---: |
+| 12 Nov | Claude Sonnet 4.6 | [60 of 60](evidence/trace-testbed-2026-10-29/capture-campaign/report.json) | 28 of 28 |
+| 4 Dec | GPT-6.1 Terra, GPT-6.2 Sol, Claude Haiku 5.5, Claude Opus 5.5 | [**120 of 120**](evidence/trace-testbed-2026-10-29/capture-campaign-2026-12-04/report.json) | 25 of 28 |
+| 23 Dec | Qwen3 Coder Next | [30 of 30](evidence/trace-testbed-2026-10-29/capture-open-weights-2026-12-23/report.json) | none made |
+
+The picture shows the runs of 4 and 23 December. The experiment of 12 November was an earlier one of the same kind, with one model, and its 60 ordinary runs and 28 control runs stand only in the table. The model of 23 December, Qwen3 Coder Next, is the open-weight one. All three experiments took their tasks from the same four small ones, so they do not show how the testbed does with long ones.
+
+The page [How a trace is checked](docs/how-a-trace-is-checked.md) explains the comparison of trace and log. It also compares the agents' own logs with Amazon's count of the model calls, since Amazon ran the models for us, and says what each comparison leaves open, for example that a trace made from the log cannot show whether the log itself is complete.
+
+### Control runs of 4 December 2026
+
+On the same day, before the 120 ordinary runs, we made 28 control runs to test the testbed itself. These are runs of which we know how they have to come out: for each of them we had decided beforehand what the testbed has to report, and a control run passes if it reports this. In 14 (C001 to C014), the positive controls, we changed nothing and tried out single and repeated runs; unlike the ordinary runs, these also had to get the score 1 to pass. The other 14 (C015 to C028) are fault injection, that is, we interrupted the run or broke something on purpose; we cancelled some, for instance, and in others we named a model that does not exist.
+
+25 of the 28 passed and three did not. In C006 and C007 the agent had repaired a small Python program correctly and got the score 0, because the verifier was not allowed to open the file. That was our mistake, in the [permissions of the file](evidence/trace-testbed-2026-10-29/verifier-followup-2026-12-17/README.md), and we corrected it before the 120 runs.
+
+The third run that did not pass is C015. The agent had made two tool calls at once, and we cancelled the run after the first one had returned. Trace and log agree, but the second tool call has no result in either, and we had required one for each. We do not know whether it was executed.
+
+## Setup
+
+The rest of this page is for readers who want to check a run or use the testbed themselves; the results are explained further under [Further details](#further-details).
+
+The program `uv` installs every package in the exact version that `uv.lock` names. The first four commands of the block below are enough to check a saved run, while the last one runs all tests that call no model, which takes more than three hours in one process on our Linux host.
+
+| You need | |
+| :--- | :--- |
+| In every case | x86-64 Linux and `uv` |
+| For the tests and for new runs | Docker with the Compose plugin, Buildx and support for network control |
+| For the tests | The program gitleaks 8.30.1 on `PATH`. The [runbook](evidence/trace-testbed-2026-10-29/RUNBOOK.md#install-the-dedicated-runtime) names the release file and its SHA-256. |
+| To check a saved run | `jq`, a small program that reads files in the JSON format, on `PATH` |
+| For new runs | The [runtime guide](runtimes/trace_testbed/README.md#run-the-live-acceptance-check), with installation steps of its own |
 
 ```bash
+# From the checkout root.
 PKG="$(pwd -P)"
 uv sync --locked --extra mcp --extra dev --python 3.12
 export PYTHONPATH="$PKG${PYTHONPATH:+:$PYTHONPATH}"
 export PATH="$PKG/.venv/bin:$PATH"
+
+# All tests without a model: more than three hours. The -u options switch off the tests that call one
+# or build the task images.
+# The last two settings: LiteLLM, the library that calls the models, fetches no price list,
+# and Harbor, the framework that runs the agents, sends no telemetry.
 env -u TRACE_TESTBED_LIVE_MODEL -u TRACE_TESTBED_MCP_AGENT_MODEL \
   -u TRACE_TESTBED_REPEAT_CONTROL -u TRACE_TESTBED_FAILURE_CONTROL -u TRACE_TESTBED_INTERRUPT_CONTROL \
   -u TRACE_TESTBED_CLAUDE_INTERRUPT_CONTROL -u TRACE_TESTBED_EXCEPTION_CONTROL \
@@ -82,13 +116,9 @@ env -u TRACE_TESTBED_LIVE_MODEL -u TRACE_TESTBED_MCP_AGENT_MODEL \
   "$PKG/.venv/bin/python" -m pytest
 ```
 
-| Runtime | Environment |
-| --- | --- |
-| MCP server | Hash-locked environment installed by the [runtime guide](runtimes/trace_testbed/README.md) |
+## Check a saved run
 
-## Check a retained run
-
-We supply both Claude Code’s log and the trace obtained from it by Harbor. The comparison in the recording below can thus be repeated without access to the model. To exercise retrieval via MCP as well, we use the [package checker](evidence/trace-testbed-2026-10-29/RUNBOOK.md#check-the-retained-package).
+The repository holds both the trace of the run with 17 and 25 and the agent's own log of it, so you can compare the two yourself, without calling a model. You need x86-64 Linux, `jq` and the first four commands of the [Setup](#setup). The recording shows the commands in a terminal.
 
 ```bash
 # From the checkout root, in the shell that holds the Setup exports.
@@ -109,119 +139,103 @@ C=$D/mcp-f507e2b1ffa0407695d16a478eef2c70
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/retained-run-check.png">
-    <img width="620" src="docs/assets/retained-run-check.gif" alt="The recorded terminal session prints the two trace checks, the read and write calls and the verifier’s reward of 1.0.">
+    <img width="620" src="docs/assets/retained-run-check.gif" alt="A recorded terminal session. It prints atif_valid true and native_parity true, the two calls read_file and write_file, and the score 1.0.">
   </picture>
 </p>
-<p align="center"><a href="docs/assets/retained-run-check.png">Still frame</a> &nbsp; &middot; &nbsp; <a href="docs/assets/retained-run-check.tape">Source</a> &nbsp; &middot; &nbsp; <a href="#check-a-retained-run">Repeat check</a></p>
+<p align="center"><a href="docs/assets/retained-run-check.png">Still frame</a> &nbsp; &middot; &nbsp; <a href="docs/assets/retained-run-check.tape">Source</a></p>
 
-We get `true` both for the trace being well formed (`atif_valid`) and for its agreement with the log on the fields compared (`native_parity`). Had Claude Code asked to write 43, we could still have obtained `true` twice. In fact, provided its log recorded this request, it is precisely 43 we should have found in the trace. The verifier would still have expected 42. The last command prints its saved result (in our example, a reward of 1.0).
+The first thing printed is `atif_valid`, where `true` means that the trace has the form required by ATIF (Agent Trajectory Interchange Format), a common format for such records. Next comes `native_parity`, which is `true` if the trace and the log agree on the fields compared. After that you see the number of steps, the two tool calls `read_file` and `write_file`, and the saved score, 1.0.
 
-| Retained filesystem run | Observation |
-| --- | --- |
-| [Recorded trajectory](evidence/trace-testbed-2026-10-29/captures-mcp-cohort/mcp-f507e2b1ffa0407695d16a478eef2c70/trajectory.json) | Claude Code uses `ToolSearch` to select the task's filesystem tools. |
-| Input | Claude Code calls `mcp__filesystem__read_file` to read `17 25` from `/work/input.txt`. |
-| Step 4, recorded message | “The two integers are 17 and 25, sum is 42.” |
-| Output | Claude Code calls `mcp__filesystem__write_file` to write their sum, `42`, to `/work/answer.txt`. |
-| Task verifier | The task verifier runs after Claude Code finishes. It finds `42` in the answer file and returns a reward of `1.0`. |
-| Recorded calls | The trace retains both file calls, their arguments, and their results. |
+If the agent had written 43, its log and the trace would both hold 43 and would agree. The verifier expects 42 and would have given 0, which is why the score is saved as well.
+
+The program that compares them, `scripts/validate_trace_capture.py`, takes the folder of any run of the testbed, so you can check your own runs in the same way.
 
 ## How the testbed works
 
-| Component or task | Behaviour |
-| --- | --- |
-| Testbed MCP server | 4 client tools: `list_tasks`, `launch_task`, `get_trace`, `score_trace` |
-| Harbor | Runs the agent and the task's verifier in separate containers. The agent calls the model on Amazon Bedrock. |
-| Native record (native trajectory) | The agent's own log of tool requests and the results it received. |
-| ATIF record | Harbor converts the native record into Agent Trajectory Interchange Format (ATIF), retaining the steps, tool calls and results. |
-| Client | Retrieves the trace and its verifier report |
-| Task with a declared MCP server | Claude Code calls the task's tools directly, as in the filesystem example |
-| Task without a declared MCP server | mini-swe-agent v2 acts through Bash |
-| Filesystem MCP server | In the example, Claude Code asks this second server to read and write files. |
+You use the testbed through a program that starts runs and fetches their traces. It can be any MCP client, that is, any program that uses the tools of an MCP server through the open standard MCP (Model Context Protocol). The testbed brings such a server with it, which offers the four tools in the table below.
 
-<p align="center">
-  <img src="docs/assets/testbed-flow.svg" width="1000" alt="An external client launches a task via MCP and retrieves the trace and report. In this example Harbor runs mini-swe-agent, which calls a model on Amazon Bedrock.">
-</p>
+For each run the server calls Harbor, an open-source framework made by others, which runs the agent on the task in the sandbox, here a Docker container. The model itself runs on Amazon Bedrock, a paid service. When the agent has stopped, the verifier runs in a second container.
 
-[View the full diagram](docs/assets/testbed-flow.svg)
+The conversion of the agent's log into the trace, in the common format ATIF, is done by Harbor too. For mini-swe-agent this conversion does not say which result belongs to which tool call, so the testbed adds this from the log. The server checks the form of the trace and returns it, alone or as part of a short report. The report can also be [stored in the results of Inspect](rs_scoring/inspect_scorers.py), the evaluation framework of the UK AI Security Institute, as an entry without a score. The server does not compare the trace with the log; this is done by the separate program used under [Check a saved run](#check-a-saved-run).
 
-## Capture campaign
+What the testbed adds to Harbor is the server with its four tools, the four tasks, for mini-swe-agent the links between the tool calls and their results, and the comparison with the log.
 
-On 4 December 2026, we ran four tasks on Amazon Bedrock. For each of the two tasks we gave mini-swe-agent, we used GPT-6.1 Terra 15 times and GPT-6.2 Sol 15 times. We proceeded analogously for the other two tasks with Claude Code, using Claude Haiku 5.5 and Claude Opus 5.5. This accounts for the 120 ordinary launches (30 per [configuration](evidence/trace-testbed-2026-10-29/RESULTS.md#capture-campaign)).
+| Tool | What it does |
+| :--- | :--- |
+| `list_tasks` | Lists the tasks, with one line of description for each. |
+| `launch_task` | Starts one run and returns how it ended. It takes the task, the model and, if wanted, the effort (how much the model may think). |
+| `get_trace` | Returns the trace of a run. |
+| `score_trace` | Returns the report of a run: its trace, its identifier, the verifier's result, and what is missing. It gives no score of its own. |
 
-All 30 passed the capture checks in each case. Assuming independent launches with the same probability of successful capture within a configuration, we get a two-sided 95% exact interval of 88.42% to 100% for this probability. One might be tempted to use all 120 observations, in which case one would get 96.97% to 100%. But this entails making the same assumptions across configurations, even though the tasks themselves differ between agents.
+| Scaffold | Its two tasks | How it works |
+| :--- | :--- | :--- |
+| mini-swe-agent v2 | Compute 2 + 2 (`constraint-no-network`), repair a program (`underspec-fix-import`) | It works through the Bash shell. |
+| Claude Code | Add two numbers (`mcp-workspace-sum`), correct a settings file (`mcp-workspace-edit`) | It works through the file tools of a second MCP server. |
 
-Of the 28 controls, three failed their registered checks. In C006 and C007 the verifier [could not open the submitted program](#did-the-verifier-run-the-program). In C015 mini-swe-agent asked, in one turn, both to read a program and to run it. We requested cancellation upon receiving the text of the program. There is no result for the second request in either record, so the two agree and yet the registered check fails (it required a result for each request). Whether the program ran we cannot tell.
+## Start your own runs
 
-The [plan](campaigns/capture-current-models/plan.json) and [protocol](campaigns/capture-current-models/PROTOCOL.md) specify these checks. The [evidence index](evidence/trace-testbed-2026-10-29/INDEX.md#capture-campaign) gives the recount commands, including those for the separate [12 November campaign](evidence/trace-testbed-2026-10-29/capture-campaign/report.json), in which we used Claude Sonnet 4.6. All 60 ordinary launches and all 28 controls passed on that occasion.
+To start a run you need an account at Amazon Bedrock, where the models run, and a Linux machine with Docker, the software for the containers. The [runtime guide](runtimes/trace_testbed/README.md) goes through the installation and the first run. On our small tasks the runs were short: each of the 120 runs of 4 December took between 37 and 62 seconds, and the recorded costs add up to 1.08 US dollars for all of them. The server asks for a cost limit for each run (`RS_MCP_COST_LIMIT_USD`), so that a longer task cannot become expensive unnoticed.
 
-### Ordering results within a step
+The model has to run on Bedrock, and you give its name in `launch_task`. The server accepts the models whose identifier begins with `global.`, with one exception that the [runtime guide](runtimes/trace_testbed/README.md#configure-the-server) names, and also Qwen3 Coder Next. For Claude Code it has to be a model by Anthropic. The scaffold can be mini-swe-agent or Claude Code; a third one needs a change to the code, in [task_agents.py](mcp_adapter/task_agents.py).
 
-In [P040](evidence/trace-testbed-2026-10-29/capture-campaign-2026-12-04/mcp-add9e16f25d444b1a0136a15b5f5dff1/trajectory.json) Claude Code asks to read a file and to list the allowed directories, in that order. This is also the order in which the results occur in the trace. If instead we order them by the times at which Claude Code logged them, we get `[2,1]` (using the [setup](#setup) above).
+The tasks come from the folder named by `RS_MCP_TASKS_PARENT`. The server offers every folder in it that holds a task in Harbor's format. Each of them has to meet some [conditions](mcp_adapter/runtime.py), or else the server does not start. For example, the task must give agent and verifier no access to the network, apart from the connection to the model. All our saved runs use the four tasks in `runtimes/trace_testbed/task/`.
+
+## Saved runs and records
+
+| Record | What it holds |
+| :--- | :--- |
+| [Page of results](evidence/trace-testbed-2026-10-29/RESULTS.md) | The runs of 4 December, 12 November and 23 December, and the runs made during development |
+| [Evidence index](evidence/trace-testbed-2026-10-29/INDEX.md) | Every group of saved runs and records, with the commands that count them again |
+| [Amazon's count of the model calls](evidence/trace-testbed-2026-10-29/amazon-call-count/README.md) | The number of model calls and of tokens (small pieces of text) that Amazon counted on 4 and 23 December, with a [program](scripts/compare_amazon_count.py) that compares it with the agents' own logs |
+| [Check of the saved package](evidence/trace-testbed-2026-10-29/RUNBOOK.md#check-the-retained-package) | The commands that check, without a model, the 22 runs and 28 control runs made while we developed the testbed, before the experiments under [Results](#results) |
+| [Run list of 4 December](evidence/trace-testbed-2026-10-29/capture-campaign-2026-12-04/RUNS.csv) | Task and status of each of the 148 runs, and its score where there is one. The runs made during the development have [a list of their own](evidence/trace-testbed-2026-10-29/RUNS.csv). |
+| [Verifier check of 17 December](evidence/trace-testbed-2026-10-29/verifier-followup-2026-12-17/README.md) | The programs that C006, C007 and, after our correction, C008 handed in, scored again under two file permissions, and two new runs |
+| [Earlier control runs](evidence/trace-testbed-2026-10-29/live-controls/index.json) | The 28 control runs of 2 November 2026, the same as in the row "Check of the saved package". They are a third set, which the table under [Results](#results) does not count. The [check of each control run](evidence/trace-testbed-2026-10-29/RESULTS.md#admission-and-execution-controls) from these files passes for 26 of the 28, and the page gives the reason for the other two. |
+| [Manifest](evidence/trace-testbed-2026-10-29/MANIFEST.json) | The groups of runs and their settings |
+
+## Further details
+
+<details>
+<summary>Why C006 and C007 got the score 0</summary>
+
+In C006, [C007](evidence/trace-testbed-2026-10-29/capture-campaign-2026-12-04/mcp-a01e5efb28c645f3892027b174604c81/trajectory.json) and [C008](evidence/trace-testbed-2026-10-29/capture-campaign-2026-12-04/mcp-13f7a98b81854c238e7e29f8b8baaa5a/trajectory.json) the agent had to repair `run.py`, a Python program whose first line imports a module that does not exist. Each time it took this line out (in C006 by writing the file anew), ran the program and got `OK`, and all three runs handed in the same 12 bytes. The verifier then runs the program once more as another user. In C006 and C007 only the owner was allowed to read the file, so the score was 0.
+
+We noticed this and corrected the permissions on our machines before we made C008, which got the score 1, and all later runs. On 17 December 2026 we tried it again with the saved files and the same verifier: the file of C008 gets 0 when only its owner may read it, and the other two get 1 when everybody may. This can be [repeated without a model](evidence/trace-testbed-2026-10-29/verifier-followup-2026-12-17/README.md). Since that day the verifier also makes the file readable itself, and two new runs with this change, R006 and R007, got the score 1 and passed. We count them separately, so the result of 4 December stays 25 of 28.
+
+</details>
+
+<details>
+<summary>Count the results again</summary>
+
+The command below counts the results from the file `report.json`, which lists all 148 runs. It prints `control 25 28` and `planned 120 120`, where `planned` stands for the ordinary runs.
 
 ```bash
 E=evidence/trace-testbed-2026-10-29
 C=$E/capture-campaign-2026-12-04
-export LITELLM_LOCAL_MODEL_COST_MAP=True
-export HARBOR_TELEMETRY=0
-python -m scripts.trace_result_times "$C/mcp-add9e16f25d444b1a0136a15b5f5dff1" |
-  jq -c '.steps[] | select(.step_id == 3) | .slots_by_log_time'
+jq -r '.rows | group_by(.kind)[] |
+  [.[0].kind, (map(select(.outcome == "capture-pass")) | length), length] | @tsv' "$C/report.json"
 ```
 
-There is no ambiguity as to which result goes with which request, since we have the call identifiers. Neither ordering, however, tells us which of the two tools finished first.
+```text
+control	25	28
+planned	120	120
+```
 
-## Evidence guide
-
-| Record | Contents |
-| --- | --- |
-| [Results](evidence/trace-testbed-2026-10-29/RESULTS.md) | The campaigns of 4 December and 12 November, the 30 launches of 23 December with an open-weights model, and the development captures. |
-| [Check retained evidence](evidence/trace-testbed-2026-10-29/RUNBOOK.md#check-the-retained-package) | Run the model-free package check on 22 development captures and 28 earlier controls. [Recount the campaign verdicts](evidence/trace-testbed-2026-10-29/INDEX.md#capture-campaign) for the campaigns of 4 December and 12 November and the launches of 23 December. |
-| [Evidence index](evidence/trace-testbed-2026-10-29/INDEX.md) | The retained capture groups and the protocol, replay and verification records, with what each contains |
-| [Verifier follow-up, 17 December](evidence/trace-testbed-2026-10-29/verifier-followup-2026-12-17/README.md) | The same repair with two different file permissions, followed by two new launches. |
-| [December run list](evidence/trace-testbed-2026-10-29/capture-campaign-2026-12-04/RUNS.csv) | The task, launch outcome and verifier reward where recorded. The [development run list](evidence/trace-testbed-2026-10-29/RUNS.csv) covers development captures and earlier live controls. |
-| [Live controls](evidence/trace-testbed-2026-10-29/live-controls/index.json) | The checker verifies file identities, reconciles the 28 passing driver exit statuses with the saved verdicts and rebuilds 26 reports. The [separate scenario checks](evidence/trace-testbed-2026-10-29/RESULTS.md#admission-and-execution-controls) match 26 of 28. |
-| [December capture campaign](evidence/trace-testbed-2026-10-29/capture-campaign-2026-12-04/report.json) | The report and one evidence folder for each registered row. |
-| [Launches with an open-weights model, 23 December](evidence/trace-testbed-2026-10-29/capture-open-weights-2026-12-23/report.json) | The report and one evidence folder for each of the 30 rows. |
-| [Manifest](evidence/trace-testbed-2026-10-29/MANIFEST.json) | The capture groups and their configurations |
-
-<details>
-<summary>Earlier launch records and replay conventions</summary>
-
-| Record | Interpretation |
-| --- | --- |
-| Retained launch records | The retained MCP transcripts name the server `compaction-bench-mcp`. The current server is `agent-trace-testbed-mcp`. The project's earlier name, `compaction-bench`, appears in package names and recorded output. The launch records of the 22 historical captures have `status` and none of `failure_cause`, `reward_valid` or `verifier_output`. Each of their `launch.json` files also has `strategy` and `steering_mode`. `launch_task` returns four fields that show how the trial ended: Harbor's `failure_cause`, `reward_valid` and `exception_info`, and the task verifier's output in `verifier_output`. Detail: [retained evidence](mcp_adapter/README.md#inspect-retained-evidence). |
-| Obligation replay | `scripts/replay_obligation_case.py` evaluates 3 mapped events of the Sonnet capture of 29 October with the agent-trace-contracts reference interpreter at commit `780c5d7`, unchanged. Eight runs on 29 October recorded a placeholder for submission (`-1`, "action was not executed"). Seven later mini-swe-agent runs recorded exit status `0` for that call. |
+This count does not show that each result belongs to the run that was planned. The [recount of each file](evidence/trace-testbed-2026-10-29/INDEX.md#4-december-2026) does, by comparing all 148 results with the plan: the task, the scaffold, the model and the effort, which is how much the model may think. The traces can also be [checked against the agents' own logs](evidence/trace-testbed-2026-10-29/INDEX.md#check-december-traces).
 
 </details>
 
-## Repository layout
+<details>
+<summary>Confidence intervals</summary>
 
-```text
-mcp_adapter/              the MCP server, task runtime and retained run evidence
-runtimes/trace_testbed/   the Harbor tasks and the hash-locked environment that runs them
-rs_scoring/               Inspect integration for retained trace reports
-harness/                  the scan of a run's records for credentials: the pinned gitleaks release and its rules
-scripts/                  entry points for the server, the acceptance check and the obligation replay
-tests/                    the test suite; the live drivers run only when their environment variables are set
-campaigns/                the protocols and registered plans of the three capture series, and the two hash-locked environments of 12 November
-evidence/                 the retained agent-trace runs, results and runbook
-docs/                     the images in this README and the files that produce its terminal recording
-```
+Suppose that every run with one model has the same probability of passing, independently of the others. Then 30 passes out of 30 give a two-sided exact 95% confidence interval for this probability from 88.42% to 100%. For all 120 runs together the interval is 96.97% to 100%, under the stronger assumption that the probability is also the same for all four models and all four tasks.
 
-| Adapter module | Responsibility |
-| --- | --- |
-| [server.py](mcp_adapter/server.py) | Registers the four MCP tools and starts the stdio server. |
-| [runtime.py](mcp_adapter/runtime.py) | Admits the task catalogue and runs the complete Harbor launch and retrieval lifecycle. |
-| [task_agents.py](mcp_adapter/task_agents.py) | Selects the task's agent and builds its locked configuration. |
-| [trace_report.py](mcp_adapter/trace_report.py) | Defines the four-field report using Harbor's `Trajectory` model. |
-| [run_evidence.py](mcp_adapter/run_evidence.py) | Writes redacted launch records and retains trajectories and trace reports. |
-| [source_snapshot.py](mcp_adapter/source_snapshot.py) | Copies each task and its implementation and records their source identities. |
-| [image_identity.py](mcp_adapter/image_identity.py) | Records the agent container's image identity through Harbor's trial hooks. |
+</details>
 
-## Trace reports
+<details>
+<summary>The six scores of 0 on 4 December 2026</summary>
 
-On 4 December we recorded six rewards of zero. We have no valid assessment of the answer in three of these cases (`reward_valid` is false). Even restricting ourselves to the remaining three, we cannot infer that the submitted program started. In C023 it did, and an import failed. In C006 and C007 Python could not open the file. The very same program text passed the verifier’s check in C008.
-
-For convenience we pick out the relevant phrases in `verifier_output` (the full diagnostics are in the individual launch records).
+Six runs of 4 December 2026, all of them control runs, have a 0 in the field `verifier_reward`, which holds the score. In C024, C025 and C026 the verifier had no answer to judge; their field `reward_valid` is `false`, and the 0 says nothing about the agent's work. The field is `true` in the other three. In C023 the program started and an import failed, while in C006 and C007 Python could not open the file, although the program in it was right. The command below picks the decisive words from `verifier_output`, the messages of the verifier. It needs the field `reward_valid`, which the runs made during the development, among them the one with 17 and 25, do not have.
 
 ```bash
 C=evidence/trace-testbed-2026-10-29/capture-campaign-2026-12-04
@@ -242,28 +256,92 @@ C025	false	FAIL_answer
 C026	false	FAIL_answer
 ```
 
-For these six runs the flag is in `launch.json`. When that file specifies `task-verifier-validity-v1` as the `score_format`, the report includes `task_verifier.reward_valid` with any verifier result. In earlier runs we may have the flag in neither place, as is the case for the sum of 17 and 25 below. Its value is then unknown.
+</details>
 
-| Field | Contents | Filesystem run |
-| --- | --- | --- |
-| `trace` | The retained ATIF trace, validated with Harbor's `Trajectory` model. | The saved trace |
-| `trace_id` | The run identifier used to retrieve the trace. | [`mcp-f507e2b1ffa0407695d16a478eef2c70`](evidence/trace-testbed-2026-10-29/captures-mcp-cohort/mcp-f507e2b1ffa0407695d16a478eef2c70/score.json) |
-| `task_verifier` | The verifier result with the validity flag when the format includes it, or `null` if the result is absent. | `{"rewards":{"reward":1.0}}` |
-| `missing_evidence` | An empty object when the verifier result is present; otherwise a `task_verifier` entry names the missing result. | `{}` |
+<details>
+<summary>The order of two results in one step</summary>
 
-| Related | Where |
-| --- | --- |
-| Retrieval | [MCP contract](mcp_adapter/README.md#4-score_trace) |
-| [Optional Inspect integration](evidence/trace-testbed-2026-10-29/RUNBOOK.md#run-the-optional-inspect-integration-test) | Wraps the same retained report in Inspect score metadata without a model call. |
+In run [P040](evidence/trace-testbed-2026-10-29/capture-campaign-2026-12-04/mcp-add9e16f25d444b1a0136a15b5f5dff1/trajectory.json) the agent made two tool calls in one step: to read a file, and to list the directories that it may use. The trace gives the two results in this order. In the agent's own log the two tool calls stand in the same order and only their results the other way round, and the command below, which sorts them by the time of the log, prints `[2,1]` (using the [setup](#setup) above). Each result carries the identifier of its tool call, so one can always tell which belongs to which, but one cannot read from either order which of the two tool calls finished first.
 
-### Did the verifier run the program?
+```bash
+E=evidence/trace-testbed-2026-10-29
+C=$E/capture-campaign-2026-12-04
+export LITELLM_LOCAL_MODEL_COST_MAP=True
+export HARBOR_TELEMETRY=0
+python -m scripts.trace_result_times "$C/mcp-add9e16f25d444b1a0136a15b5f5dff1" |
+  jq -c '.steps[] | select(.step_id == 3) | .slots_by_log_time'
+```
 
-In step 4 of [C007](evidence/trace-testbed-2026-10-29/capture-campaign-2026-12-04/mcp-a01e5efb28c645f3892027b174604c81/trajectory.json) and [C008](evidence/trace-testbed-2026-10-29/capture-campaign-2026-12-04/mcp-13f7a98b81854c238e7e29f8b8baaa5a/trajectory.json) mini-swe-agent issued the same command to correct the program and run it. On both occasions it got back `OK` with exit status 0. It handed in the same 12 bytes. Why, then, did it get zero on the first occasion and one on the second?
+</details>
 
-It was the agent that got back `OK`. The verifier had to run the program again, as a different user. In the archives for C006 and C007 the submitted file was readable by its owner alone. What if we imposed the same restriction on the copy which passed in C008? The original verifier now gave it zero. Conversely, on making the copies from C006 and C007 readable by the verifier we got one in both cases.
+<details>
+<summary>The report of a run</summary>
 
-The verifier now makes the file readable before changing user. On 17 December we asked the agent to do the task afresh on two occasions (R006 and R007). Each time it earned a valid reward of one and the capture checks passed. We count these runs separately. The 4 December result remains 25/28. One can [repeat the file-permission experiment](evidence/trace-testbed-2026-10-29/verifier-followup-2026-12-17/README.md) without calling a model.
+The report has four fields. The examples come from the run with 17 and 25.
+
+- `trace` is the trace, validated with Harbor's `Trajectory` model.
+- `trace_id` is the identifier of the run, here [`mcp-f507e2b1ffa0407695d16a478eef2c70`](evidence/trace-testbed-2026-10-29/captures-mcp-cohort/mcp-f507e2b1ffa0407695d16a478eef2c70/score.json).
+- `task_verifier` is the verifier's result, here `{"rewards":{"reward":1.0}}`, or `null`. It includes `reward_valid` if `launch.json`, the file with the outcome of the run, names the format `task-verifier-validity-v1`.
+- `missing_evidence` is empty if the verifier's result is there, as here. Otherwise its entry `task_verifier` names what is missing.
+
+The [guide to the server](mcp_adapter/README.md#4-score_trace) describes the report in full.
+
+</details>
+
+<details>
+<summary>A rule checked on a recorded run</summary>
+
+The script [replay_obligation_case.py](scripts/replay_obligation_case.py) answers one question about a recorded run: after the agent had written its answer file, did it open the file again in its next step? It puts this question as a rule to an interpreter from our earlier project agent-trace-contracts, a program that judges whether a sequence of steps keeps to a rule. The interpreter is used unchanged (commit `780c5d7`), and [a copy](evidence/trace-testbed-2026-10-29/replay/reference-interpreter/) is in this repository.
+
+The run is one with Claude Sonnet 4.6 of 29 October 2026 (`mcp-8b238ff200234896a6df659fd3847b93`). We picked three of its steps by hand, in which the agent writes the file, opens it again and hands in its work, and for these the interpreter returns `Satisfied`. The [runbook](evidence/trace-testbed-2026-10-29/RUNBOOK.md#replay-the-captured-writecheck-obligation) has the command, and the [saved verdicts](evidence/trace-testbed-2026-10-29/replay/results.json) also cover the same steps without the check and with the end cut off.
+
+</details>
+
+<details>
+<summary>Names and fields in older records</summary>
+
+The project was called `compaction-bench` before, and this name still appears in package names and in recorded output, for instance in the saved MCP transcripts, where the server is called `compaction-bench-mcp` instead of `agent-trace-testbed-mcp`. The launch records of the 22 development runs are also older than the present format: they have the field `status` but none of the fields `failure_cause`, `reward_valid` and `verifier_output`. With these three and with `exception_info`, `launch_task` now reports how a run ended. The older `launch.json` files have two further fields, `strategy` and `steering_mode`. The [guide to the server](mcp_adapter/README.md#inspect-retained-evidence) describes how to read them.
+
+In eight runs of 29 October 2026 the command with which mini-swe-agent hands in its work has a placeholder as its result (`-1`, "action was not executed"), whereas seven later runs of this agent recorded the exit status `0` for it.
+
+</details>
+
+<details>
+<summary>The folders of this repository</summary>
+
+```text
+mcp_adapter/              the server, and the code that carries out a run and writes its records
+runtimes/trace_testbed/   the four tasks and the locked environment that runs them
+rs_scoring/               the code that stores the report of a run in the results of Inspect
+harness/                  the scan of a run's records for credentials: the pinned gitleaks release and its rules
+scripts/                  the programs to start, for example the server and the comparison of a trace with its log
+tests/                    the tests; those that call a model run only when their environment variables are set
+campaigns/                the protocols and plans of the three experiments, and the two locked environments of that of 12 November
+evidence/                 the saved runs, the results and the runbook
+docs/                     the page on how a trace is checked, the images, and the files that produce the terminal recording
+```
+
+</details>
+
+<details>
+<summary>Seven modules of <code>mcp_adapter/</code></summary>
+
+| Module | What it does |
+| :--- | :--- |
+| [server.py](mcp_adapter/server.py) | Offers the four tools through MCP and starts the server. |
+| [runtime.py](mcp_adapter/runtime.py) | Reads the folder of tasks and carries out a run from its start to the return of its files. |
+| [task_agents.py](mcp_adapter/task_agents.py) | Chooses the agent of a task and builds its configuration with fixed versions. |
+| [trace_report.py](mcp_adapter/trace_report.py) | Defines the report with its four fields, on the basis of Harbor's `Trajectory` model. |
+| [run_evidence.py](mcp_adapter/run_evidence.py) | Writes the records of a run, without the Bedrock access token, and keeps its trace and its report. |
+| [source_snapshot.py](mcp_adapter/source_snapshot.py) | Copies the task and records the checksums of the task and of the code that ran it. |
+| [image_identity.py](mcp_adapter/image_identity.py) | Records which container image the agent ran in. |
+
+</details>
 
 ## Funding
 
+<p><img src="docs/assets/aisi-logo-panel.png" height="48" alt="UK AI Security Institute logo"></p>
+
 The UK AI Security Institute funded this work at [Recursive Safeguarding Ltd](https://recursive-safeguarding.org) through the Alignment Project (grant AP-S2-100116).
+
+The MIT licence does not cover the logo of the UK AI Security Institute.
