@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Run a chain of tasks in which each agent gets the files that the agent before it returned.
+
+A chain is a folder with a chain.json and one folder for each step. chain.json names the steps in their order and, for
+each, the returned files that go on to the next step. A step folder holds the instruction, the task.toml, the verifier
+(tests/) and, in work/, the files that the step has from the start. Each step is a run of the testbed of its own, with
+its own trace.
+
+    run_handover_chain.py run --chain FOLDER --agent mini-swe-agent --model MODEL --output NEW_FOLDER
+    run_handover_chain.py check --output FOLDER
+
+The output folder keeps the runs of one chain together. Its chain.json gives for each step the run, the SHA-256 of
+every file that the run received and returned, and the run that the received files come from, so that one can go from
+the last run back to the first. The check compares this record with the files that the runs kept.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import sys
+import tomllib
+from uuid import uuid4
+
+PROJECT = Path(__file__).resolve().parents[1]
+if str(PROJECT) not in sys.path:
+    sys.path.insert(0, str(PROJECT))
+
+TESTBED = PROJECT / "runtimes" / "trace_testbed"
+AGENTS = TESTBED / "chains" / "agents"
+WORK = PurePosixPath("/work")
+Launch = Callable[[Path, Path, str, str, "str | None"], Awaitable[str]]
+
+
+class ChainStopped(Exception):
+    """A run ended without a file that the next step needs, or could not be launched."""
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def files_below(root: Path, names: list[str]) -> dict[str, Path]:
+    """The files at or below these paths of the container, by their path there. A link is never followed."""
+    found = {}
+    for name in names:
+        start = root / PurePosixPath(name).relative_to("/")
+        for path in [start, *sorted(start.rglob("*"))] if start.is_dir() else [start]:
+            inside = [path, *path.parents][: len(path.relative_to(root).parts)]
+            if path.is_file() and not any(part.is_symlink() for part in inside):
+                found["/" + path.relative_to(root).as_posix()] = path
+    return found
+
+
+def returned_files(run: Path, step_folder: Path) -> dict[str, Path]:
+    """The files that a run returned, out of the artifacts that its task declares."""
+    declared = tomllib.loads((step_folder / "task.toml").read_text())["artifacts"]
+    trials = [path for path in (run / "harbor").iterdir() if path.is_dir()]
+    if len(trials) != 1:
+        raise ChainStopped(f"run {run.name} has {len(trials)} trials instead of one")
+    return files_below(trials[0] / "artifacts", declared)
+
+
+def compose_step(chain: Path, step: str, agent: str, received: dict[str, Path], target: Path) -> Path:
+    """Write the task of one step: its own files, those it received, and the container for this agent."""
+    source, environment = chain / step, target / "environment"
+    shutil.copytree(AGENTS / agent, environment, ignore=shutil.ignore_patterns("mcp-servers.toml"))
+    if agent == "claude-code":
+        shutil.copytree(TESTBED / "claude-code-agent", environment / "claude-code-agent")
+    else:
+        shutil.copy(TESTBED / "requirements-agent.txt", environment)
+    shutil.copytree(source / "tests", target / "tests")
+    shutil.copy(source / "instruction.md", target)
+    servers = AGENTS / agent / "mcp-servers.toml"
+    settings = (source / "task.toml").read_text()
+    (target / "task.toml").write_text(settings + ("\n" + servers.read_text() if servers.is_file() else ""))
+    work = environment / "work"
+    if (source / "work").is_dir():
+        shutil.copytree(source / "work", work)
+    work.mkdir(exist_ok=True)
+    for name, path in received.items():
+        place = work / PurePosixPath(name).relative_to(WORK)
+        if place.exists():
+            raise ChainStopped(f"step {step} already has a file {name}")
+        place.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, place)
+    return target
+
+
+async def launch_in_testbed(catalogue: Path, runs: Path, step: str, model: str, effort: str | None) -> str:
+    """One ordinary launch, with the composed task as the only one in the catalogue."""
+    from mcp_adapter.runtime import Runtime
+    os.environ.update({"RS_MCP_TASKS_PARENT": str(catalogue), "RS_MCP_RUNS_ROOT": str(runs)})
+    run_id = "mcp-" + uuid4().hex
+    await Runtime.from_env().launch_task(step, model, run_id=run_id, effort=effort)
+    return run_id
+
+
+async def run_chain(chain: Path, agent: str, model: str, effort: str | None, output: Path,
+                    launch: Launch = launch_in_testbed) -> dict:
+    """Run every step once, one after the other. Nothing is repeated: a chain that cannot go on is recorded as stopped."""
+    output.mkdir(parents=True)
+    record = {"chain": chain.name, "agent": agent, "model": model, "effort": effort,
+              "started_at": now(), "finished": False, "stopped_because": None, "steps": []}
+
+    def save() -> None:
+        (output / "chain.json").write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
+
+    save()
+    received: dict[str, Path] = {}
+    before = None
+    try:
+        for entry in json.loads((chain / "chain.json").read_text())["steps"]:
+            step, catalogue = entry["step"], output / "catalogues" / entry["step"]
+            compose_step(chain, step, agent, received, catalogue / step)
+            started = now()
+            try:
+                run_id = await launch(catalogue, output / "runs", step, model, effort)
+            except Exception as error:
+                raise ChainStopped(f"step {step} could not be run: {error}") from error
+            run = output / "runs" / run_id
+            launched = json.loads((run / "launch.json").read_text())
+            returned = returned_files(run, chain / step)
+            record["steps"].append({
+                "step": step, "run_id": run_id, "started_at": started, "ended_at": now(),
+                "received_from": before, "received": {name: digest(path) for name, path in received.items()},
+                "returned": {name: digest(path) for name, path in returned.items()},
+                **{key: launched.get(key) for key in ("outcome", "failure_cause", "verifier_reward", "verifier_output")},
+            })
+            save()
+            for name in entry["hands_on"]:
+                if not any(path == name or path.startswith(name + "/") for path in returned):
+                    raise ChainStopped(f"step {step} did not return {name}, which the next step needs")
+            received = {path: file for path, file in returned.items()
+                        if any(path == name or path.startswith(name + "/") for name in entry["hands_on"])}
+            before = run_id
+        record["finished"] = True
+    except ChainStopped as reason:
+        record["stopped_because"] = str(reason)
+        raise
+    finally:
+        record["ended_at"] = now()
+        save()
+    return record
+
+
+def check_chain(output: Path) -> list[str]:
+    """Every difference between the record of a chain and the files that its runs kept."""
+    problems = []
+
+    def compare(step: str, what: str, recorded: dict[str, str], kept: dict[str, Path]) -> None:
+        for name, value in recorded.items():
+            if name not in kept:
+                problems.append(f"{step}: {what} {name} is gone")
+            elif digest(kept[name]) != value:
+                problems.append(f"{step}: {what} {name} differs from the record")
+
+    before = None
+    for entry in json.loads((output / "chain.json").read_text())["steps"]:
+        step, run = entry["step"], output / "runs" / entry["run_id"]
+        task = run / "source" / "task" / step
+        start = {f"{WORK}/{path.relative_to(task / 'environment' / 'work').as_posix()}": path
+                 for path in (task / "environment" / "work").rglob("*") if path.is_file()}
+        compare(step, "received file", entry["received"], start)
+        compare(step, "returned file", entry["returned"], returned_files(run, task))
+        if entry["received_from"] != (before and before["run_id"]):
+            problems.append(f"{step}: the files are not recorded as coming from the run before")
+        for name, value in entry["received"].items():
+            if before is None or before["returned"].get(name) != value:
+                problems.append(f"{step}: received file {name} is not the one that the run before returned")
+        before = entry
+    return problems
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run")
+    run.add_argument("--chain", type=Path, required=True)
+    run.add_argument("--agent", choices=("mini-swe-agent", "claude-code"), required=True)
+    run.add_argument("--model", required=True)
+    run.add_argument("--effort")
+    run.add_argument("--output", type=Path, required=True)
+    commands.add_parser("check").add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    if args.command == "check":
+        problems = check_chain(args.output.resolve())
+        print("\n".join(problems) or "the record and the kept files agree")
+        return 1 if problems else 0
+    try:
+        record = asyncio.run(run_chain(args.chain.resolve(), args.agent, args.model, args.effort, args.output.resolve()))
+    except ChainStopped as reason:
+        print(f"stopped: {reason}", file=sys.stderr)
+        return 1
+    print(record["steps"][-1]["verifier_output"].strip())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
