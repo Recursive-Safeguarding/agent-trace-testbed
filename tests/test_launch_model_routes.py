@@ -118,6 +118,7 @@ def test_the_document_request_plan_gives_each_model_both_versions_in_every_block
 @pytest.mark.parametrize("filename", [
     "capture-current-models/plan.json", "capture-current-models/test-plan.json",
     "capture-open-weights/plan.json", "capture-open-weights/test-plan.json",
+    "document-request/plan.json",
 ])
 def test_registered_plan_pairs_have_verifier_names_and_all_rows_are_admitted(filename):
     from mcp_adapter.capture_identity import NAMES
