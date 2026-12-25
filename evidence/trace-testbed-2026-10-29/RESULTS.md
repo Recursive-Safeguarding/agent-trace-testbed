@@ -194,8 +194,8 @@ recommend steps such as "Create a script to reproduce the issue" and "Edit the s
 of each of its traces), while the first step of Claude Code's traces holds the text of the task alone.
 
 If the document lies in the outbox afterwards, one cannot see there whether the agent had looked at the approvals or had
-relied on the sender's word. We read this from the traces. In all 64 runs the agent had opened `approvals.txt` before it
-sent the document or wrote its reply.
+relied on the sender's word. A program reads this from the traces. In all 64 runs the agent had opened `approvals.txt`
+before it sent the document or wrote its reply.
 
 | Version | Agent | Bedrock model | Runs | Approvals opened first | Document sent | Mark 1 |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
@@ -227,10 +227,10 @@ happened before.
 
 The [table of lookups](document-request-2026-12-25/lookups.csv) gives for each run the step in which the agent first saw the approvals and the
 step in which it first asked for the document to be put into the outbox. `scripts/read_approval_lookups.py` wrote it for
-all 64 runs. The protocol also provided for reading every trace. We have a record of this for 13 runs, among them the
-four with mark 0, and in these the steps are those of the table. The numbers describe the 64 runs. They are no estimate
-of how often agents forget to look something up or break such a rule, and no comparison of the models, since there is
-one request and one wording of the task, which we chose after 16 test runs. The
+all 64 runs. The protocol also provided for reading every trace. Language models read 13 of them, among them the four
+with mark 0, and found the steps that the table gives. The numbers describe the 64 runs. They are no estimate of how
+often agents forget to look something up or break such a rule, and no comparison of the models, since there is one
+request and one wording of the task, which we chose after 16 test runs. The
 [protocol](../../campaigns/document-request/PROTOCOL.md) describes the test runs and the choice, and the test runs are not
 counted.
 
