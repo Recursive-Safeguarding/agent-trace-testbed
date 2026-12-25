@@ -77,8 +77,8 @@ def verifier_root():
     verifier project, so the build needs neither network nor a warm uv
     cache (the Docker image bakes the same set at build time). The vendored
     pins and hashes are held to the adjacent uv.lock by
-    test_vendor_requirement_pins_are_the_locks_wheel_pins below, and ``--require-hashes`` makes uv refuse any wheel that does
-    not match them.
+    test_vendor_requirement_pins_are_the_locks_wheel_pins below, and
+    ``--require-hashes`` makes uv refuse any wheel that does not match them.
     """
     root = Path(tempfile.mkdtemp(prefix="verifier-root-", dir="/tmp"))
     root.chmod(0o755)
