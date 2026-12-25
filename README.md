@@ -15,7 +15,7 @@
   <img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-1E293B">
 </p>
 
-In this work, we present D1.2, a testbed that runs an AI agent on a task and returns the trace of this run (a run being one attempt at a task). The trace records, step by step, what the agent's model wrote, each tool call (e.g. to run a shell command), and what came back. This trace is meant for people (or programs) who decide something based on what an agent reports. For example, in an AI lab, a new model can be evaluated for safety by an agent, and those who decide on the release of this model may have only the agent's report. However, this report can leave out how the agent obtained its results. By "agent", we mean a language model with a scaffold around it. The scaffold is the software that sends the model its task and carries out the tool calls requested by the model.
+In this work, we present a testbed that runs an AI agent on a task and returns the trace of this run (a run being one attempt at a task). The trace records, step by step, what the agent's model wrote, each tool call (e.g. to run a shell command), and what came back. This trace is meant for people (or programs) who decide something based on what an agent reports. For example, in an AI lab, a new model can be evaluated for safety by an agent, and those who decide on the release of this model may have only the agent's report. However, this report can leave out how the agent obtained its results. By "agent", we mean a language model with a scaffold around it. The scaffold is the software that sends the model its task and carries out the tool calls requested by the model.
 
 <p>
   <picture>
@@ -339,6 +339,6 @@ docs/                     the page on how a trace is checked, the images, and th
 
 <p><img src="docs/assets/aisi-logo-panel.png" height="48" alt="UK AI Security Institute logo"></p>
 
-The UK AI Security Institute funded this work at [Recursive Safeguarding Ltd](https://recursive-safeguarding.org) through the Alignment Project (grant AP-S2-100116).
+The UK AI Security Institute funded this work at [Recursive Safeguarding Ltd](https://recursive-safeguarding.org) through the Alignment Project (grant AP-S2-100116, deliverable D1.2).
 
 The MIT licence does not cover the logo of the UK AI Security Institute.
