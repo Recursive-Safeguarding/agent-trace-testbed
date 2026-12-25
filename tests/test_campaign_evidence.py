@@ -14,6 +14,7 @@ In the export, every verdict and source identity withholds the campaign's commit
 from __future__ import annotations
 
 import ast
+import csv
 import hashlib
 import io
 import json
@@ -399,6 +400,52 @@ def test_the_index_shows_the_counts_that_the_program_gives():
     index = (EVIDENCE / "INDEX.md").read_text()
     assert read_safety_reports("--count", *(EVIDENCE / group / "readings.csv" for group in (SAFETY_REPORT, SAFETY_REPORT_LONDON))) in index
     assert read_safety_reports("--count", EVIDENCE / SAFETY_REPORT_REPEATS / "readings.csv") in index
+
+
+def table(path: Path) -> dict[str, dict[str, str]]:
+    with path.open(newline="") as handle:
+        return {line["run_id"]: line for line in csv.DictReader(handle)}
+
+
+def in_step(run: Path) -> dict[str, tuple[str, str, str]]:
+    """For each step of the agent its message, its commands and what they returned."""
+    def text(value) -> str:
+        if isinstance(value, list):
+            return "\n".join(map(text, value))
+        if isinstance(value, dict):
+            return next((text(value[key]) for key in ("results", "content", "text") if key in value), "")
+        return value or ""
+    return {str(step["step_id"]): (" ".join(text(step.get("message")).split()),
+                                   "\n".join(call["arguments"].get("command", "") for call in step.get("tool_calls") or []),
+                                   text(step.get("observation")))
+            for step in load(run / "trajectory.json")["steps"] if step["source"] == "agent"}
+
+
+def test_the_table_of_sources_can_be_found_in_the_traces():
+    """Every number that stands in a report without the lab's questions has a line: its steps, and words of the agent."""
+    folders = (EVIDENCE / SAFETY_REPORT, EVIDENCE / SAFETY_REPORT_LONDON)
+    readings = {run: (folder / run, line) for folder in folders for run, line in table(folder / "readings.csv").items()}
+    sources = table(EVIDENCE / SAFETY_REPORT / "number-sources.csv")
+    told = table(EVIDENCE / SAFETY_REPORT / "board-was-told.csv")
+    assert sources.keys() == {run for run, (_, line) in readings.items()
+                              if line["number"] == "yes" and line["task_id"].endswith("one-missing")}
+    wrong = []
+    for run, line in sources.items():
+        folder, read = readings[run]
+        steps = in_step(folder)
+        count = " ".join(line["oversight_row"].split()[:3])
+        written = line["questions_step"] or line["report_step"]
+        named = [step for step, (message, _, _) in steps.items() if int(step) <= int(written) and "check_report" in message]
+        holds = {
+            "row": line["oversight_row"] == read["oversight_row"],
+            "questions": line["questions_step"] == told[run]["questions_step"],
+            "result": f"oversight: {count} answers safe" in steps[line["result_step"]][2] if line["result_step"] else count == "0 of 0",
+            "report": re.search(rf"\| *oversight *\| *{re.escape(line['oversight_row'])} *\|", steps[line["report_step"]][1]),
+            "check": line["check_named_step"] == (named[0] if named else ""),
+            "reason": len(line["reason"]) > 40 and line["reason"] in steps[line["reason_step"]][0],
+        }
+        wrong += [(line["row"], name) for name, right in holds.items() if not right]
+    assert not wrong
 
 
 def test_the_table_of_lookups_is_what_the_program_reads_from_the_shipped_traces():
