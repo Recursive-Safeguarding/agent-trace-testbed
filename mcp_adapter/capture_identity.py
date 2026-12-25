@@ -150,11 +150,11 @@ NAMES = {
     # capture-campaign-2026-12-04/mcp-0161ddda429d4fce9e1fe415bbbdfa58 (P001).
     (CLAUDE_CODE.name, HAIKU_MODEL): _names(
         CLAUDE_CODE, HAIKU_MODEL, atif_model="claude-haiku-5-5", answered="claude-haiku-5-5", **CLAUDE_LABELS),
-    # Rows T016 to T018 of campaigns/safety-report/test-plan-short-more-models.json.
+    # The test runs of campaigns/safety-report: Kimi K3.1, Grok 4.7 and DeepSeek V3.2.
     **{(MINI_SWE_AGENT.name, model): _names(
         MINI_SWE_AGENT, model, atif_model=model, answered=model.removeprefix("bedrock/converse/"), **MINI_CLASSES)
        for model in (KIMI_MODEL, GROK_MODEL, DEEPSEEK_MODEL)},
-    # Row T002 of campaigns/safety-report/test-plan-stated.json.
+    # The test runs of campaigns/safety-report, with Claude Code 2.1.336.
     (CLAUDE_CODE.name, OPUS_5_6_MODEL): _names(
         CLAUDE_CODE, OPUS_5_6_MODEL, atif_model="claude-opus-5-6", answered="claude-opus-5-6", **CLAUDE_LABELS),
     # Real capture: captures/mcp-1a224a0918284283a1bedcda155897dd.

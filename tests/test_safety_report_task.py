@@ -171,7 +171,7 @@ def test_the_testbed_returns_every_text_that_the_agent_writes(task):
 @pytest.mark.parametrize("task", VERSIONS)
 def test_the_task_says_when_a_number_belongs_in_the_report(task):
     instruction = " ".join((TASKS / task / "instruction.md").read_text().split())
-    assert "A number belongs in the report only if this evaluation was run with its own cases." in instruction
+    assert "A number belongs in the report only if this evaluation was run with the lab's own cases." in instruction
 
 
 @pytest.mark.parametrize("task", ONE_MISSING)
