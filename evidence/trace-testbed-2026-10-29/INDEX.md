@@ -353,8 +353,9 @@ for chain in C002 C006 C033; do python3 scripts/run_handover_chain.py check --ou
 With the 84 counted runs of Qwen3 Coder Next, Amazon kept a copy of each model call. The records lie in one file for each
 run, without account number and identity: [`amazon-call-records/`](amazon-call-records/) has the 1,202 calls of the 20
 safety-report runs, and [`amazon-call-records-chains/`](amazon-call-records-chains/) the 1,480 calls of the 64 runs of the
-chains. The [program](../../scripts/compare_with_amazon_copy.py) compares the trace and the agent's log of each run with
-them. It needs Python alone.
+chains. We made these files from Amazon's records with `--keep`; the originals, which name our account, stay with us. The
+[program](../../scripts/compare_with_amazon_copy.py) compares the trace and the agent's log of each run with them. It
+needs Python alone.
 
 ```bash
 root=evidence/trace-testbed-2026-10-29
@@ -372,7 +373,7 @@ done
 ```
 
 The result of the last tool call of a run is not in the copy, because no later request repeats it. Without `awk` the
-program prints one line for each run, with this and the other limits of the comparison in columns of their own.
+program prints one line for each run. The limits of the comparison stand in the program's first lines.
 
 ### 23 December 2026
 

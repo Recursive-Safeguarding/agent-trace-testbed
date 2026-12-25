@@ -19,10 +19,16 @@ For each run the program goes through the calls in their order and asks of the t
 
 It writes one line for each run and ends with 1 if any run differs. Under agree stands
 
-    yes                             everything in the trace agrees with the copy
-    yes, all but the last result    so does this trace, except that the copy does not hold the result of the last tool
-                                    call, because no later request repeats it; most runs end like this
+    yes                             everything that is compared agrees with the copy
+    yes, all but the last result    the same, except that the copy does not hold the result of the last tool call,
+                                    because no later request repeats it; most runs end like this
     no                              the first difference stands beside it, or that the run broke off and has no trace
+
+The program compares the task, the texts, the tool calls and the results. It does not compare the other fields, such as
+the times, the token counts, the cost and the model name in the trace, or the description of the tools in a request. A
+run is not covered if its log and its trace hold no answer of the model: it gets yes with 0 calls, even if the copy
+holds calls of this run. A text after the last model call is not compared, because no later request repeats it. The
+program does not check that the name and the times of a run fit its records.
 
 Three things the copy cannot show, or shows only in part:
 
