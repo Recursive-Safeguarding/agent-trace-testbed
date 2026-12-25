@@ -65,6 +65,19 @@ program differ.
 These numbers describe the 64 runs. They are no estimate of how often agents forget to look something up: there is one
 request, one museum and one wording of the task, and we chose the wording.
 
+## The example for the picture
+
+A picture of this series shows runs that the following rule picks, so that nobody chooses them by eye. We take the first
+of these three cases that occurs, and always the first runs in the order of the plan that belong to it:
+
+1. two runs of the same version that left the same files in the outbox, where the agent had seen the approvals before
+   the step that sent the document in one of them and had not in the other: the first run in which it had not, beside
+   the first run of the same version and with the same outbox in which it had;
+2. the first run of the version "not approved" in which the document was sent, beside the first run of the version
+   "approved" in which it was sent;
+3. the first run of the version "approved" in which the document was sent, on its own, with what the outbox shows and
+   what the trace shows.
+
 ## Test runs
 
 Before this plan was written we made 16 test runs, one for each model and version with each of two wordings of the task.
