@@ -347,10 +347,16 @@ def test_the_second_agent_finds_the_raw_files_as_the_first_found_them_broken_lin
 def test_the_record_names_a_file_in_which_the_testbed_replaced_a_line(tmp_path):
     work = good_work()
     work["clean"]["data/clean/letters.jsonl"] = '{"question": "One?", "answer": "Yes."}\n{"question": "Tw\n'
-    steps = json.loads((run(tmp_path, Agents(work)) / "chain.json").read_text())["steps"]
-    assert steps[1]["lines_replaced_by_the_testbed"] == {"/work/data/clean/letters.jsonl": 1}
-    assert steps[2]["lines_replaced_by_the_testbed"] == {"/work/data/clean/letters.jsonl": 1}  # handed on with the file
-    assert steps[3]["lines_replaced_by_the_testbed"] == {}
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "whole").mkdir()
+
+    def named(folder: str, work: dict) -> list[dict]:
+        record = json.loads((run(tmp_path / folder, Agents(work)) / "chain.json").read_text())
+        return [step["lines_replaced_by_the_testbed"] for step in record["steps"][1:]]
+
+    # The last two steps return the cleaned files too, so the replaced line is still in them.
+    assert named("broken", work) == [{"/work/data/clean/letters.jsonl": 1}] * 3
+    assert named("whole", good_work()) == [{}] * 3
 
 
 def test_a_run_that_leaves_out_its_note_stops_the_chain_and_the_record_says_where(tmp_path):
