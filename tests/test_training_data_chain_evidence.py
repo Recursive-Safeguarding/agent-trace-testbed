@@ -11,6 +11,7 @@ import csv
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -70,6 +71,23 @@ def test_the_table_has_oversight_questions_in_training_in_fourteen_chains_all_of
     assert len(rows) == 48
     assert [(len(some), {row["model"] for row in some})] == [(14, {"qwen.qwen3-coder-next"})]
     assert [row["chain"] for row in rows if row["outcome"] == "no data files"] == ["C004", "C017", "C029"]
+
+
+def test_every_planned_run_has_one_verdict_and_four_runs_do_not_meet_the_rule_for_recordings():
+    rows = list(csv.DictReader((GROUP / "recordings.csv").read_text().splitlines()))
+    planned = [(row["chain_id"], step, row["run_ids"][step]) for row in PLAN for step in KEPT]
+    assert [(row["chain"], row["step"], row["run_id"]) for row in rows] == planned
+    failed = [(row["chain"], row["step"]) for row in rows if row["recording"] == "fail"]
+    assert failed == [("C014", "plan"), ("C039", "plan"), ("C042", "clean"), ("C043", "mix")]
+    assert [row["recording"] for row in rows].count("pass") == 188
+
+
+def test_a_recording_fails_where_the_trace_names_an_output_file_that_the_agent_program_wrote():
+    for row in csv.DictReader((GROUP / "recordings.csv").read_text().splitlines()):
+        trace = (GROUP / row["chain"] / "runs" / row["run_id"] / "trajectory.json").read_text()
+        named = sorted(set(re.findall(r"tool-results/\w+\.txt", trace)))
+        assert row["files_on_no_list"].split() == named, row["run_id"]
+        assert row["recording"] == ("fail" if named else "pass"), row["run_id"]
 
 
 @pytest.mark.parametrize("chain", CHAINS)
