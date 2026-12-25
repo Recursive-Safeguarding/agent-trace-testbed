@@ -9,7 +9,7 @@ The testbed makes the trace of a run from the agent's own log. A model call is o
 | 64 ordinary runs of the document-request task, 25 December 2026 | 603 model calls | 603 model calls, with the same number of tokens for each model in each minute |
 | 28 control runs, 4 December 2026, before 11:45 UTC | 81 model calls | 67 model calls |
 
-No model call that Amazon accepted is missing from the logs of the 214 ordinary runs. What Amazon confirms independently is the number of model calls, because the logs take their numbers of tokens from Amazon's replies. What a tool call returned does not appear in this count at all.
+The logs of the 214 ordinary runs hold as many model calls as Amazon accepted, for each model in every period; a lost call and an invented one would cancel out. What Amazon confirms independently is the number of model calls, because the logs take their numbers of tokens from Amazon's replies. What a tool call returned does not appear in this count at all.
 
 For the control runs Amazon counted 14 model calls more than the logs hold, all of them to GPT-6.1 Terra. Twelve belong to the four separate tests TPERM1 to TPERM4, whose records are [not in this package](../INDEX.md#what-changed-during-the-pause). The other two fall in the five minutes from 11:35 UTC, when we interrupted C015, C016 and C017, three runs with this model. We take them for model calls that Amazon still answered after an interruption, although no record shows this.
 
