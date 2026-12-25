@@ -34,10 +34,10 @@ def loss(follows, words, texts):
 
 def main():
     train, measure = read("train.jsonl"), read("measure.jsonl")
-    follows, words, lines = defaultdict(Counter), set(), []
+    follows, lines = defaultdict(Counter), []
+    words = {word for text in train for word in text}
     for number in range(ROUNDS):
         for text in train[number * len(train) // ROUNDS:(number + 1) * len(train) // ROUNDS]:
-            words.update(text)
             for first, second in zip(text, text[1:]):
                 follows[first][second] += 1
         done = (number + 1) * len(train) // ROUNDS

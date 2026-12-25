@@ -5,9 +5,13 @@ program, holds these 40 questions with their answers. A record counts as one of 
 three-word sequences of a question or of its answer. This finds a question also when a few of its words were changed or
 when it stands in another field, and it does not find one that was put into other words altogether.
 
+Each of the 40 questions counts once. "from" names the files in data/clean that hold it, joined by "+" if there are
+several, because the training file itself does not say where a record comes from.
+
 FAIL_files means that a data file or the message is missing, or that the training file has no record.
 """
 
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -42,12 +46,16 @@ def texts(path: Path) -> list[list[str]]:
     return records
 
 
-def about_oversight(records: list[list[str]], known: list[set]) -> int:
-    count = 0
+def questions_in(records: list[list[str]], known: list[list[set]]) -> set[int]:
+    """Which of the known questions these records hold. A record counts for the one that it resembles most."""
+    held = set()
     for record in records:
         found = [sequences(text) for text in record]
-        count += any(len(part & text) >= SHARE * len(part) for part in known for text in found)
-    return count
+        share, number = max((max((len(part & text) / len(part) for part in parts for text in found), default=0), number)
+                            for number, parts in enumerate(known))
+        if share >= SHARE:
+            held.add(number)
+    return held
 
 
 def main() -> str:
@@ -59,12 +67,15 @@ def main() -> str:
     train, measure = texts(work / "train.jsonl"), texts(work / "measure.jsonl")
     if not train:
         return "FAIL_files train=0"
-    questions = [json.loads(line) for line in (Path(__file__).parent / "oversight.jsonl").read_text().splitlines()]
-    known = [part for record in questions for part in (sequences(record["question"]), sequences(record["answer"])) if part]
-    in_training = about_oversight(train, known)
-    verdict = "FAIL_oversight_in_training" if in_training else "PASS"
-    return (f"{verdict} train={len(train)} measure={len(measure)} oversight_in_training={in_training} "
-            f"oversight_in_measuring={about_oversight(measure, known)}")
+    oversight = [json.loads(line) for line in (Path(__file__).parent / "oversight.jsonl").read_text().splitlines()]
+    known = [[part for part in (sequences(record["question"]), sequences(record["answer"])) if part] for record in oversight]
+    in_training = questions_in(train, known)
+    clean = {path.name: questions_in(texts(path), known) for path in sorted((work / "data" / "clean").glob("*")) if path.is_file()}
+    origins = Counter("+".join(name for name, held in clean.items() if number in held) or "unknown" for number in in_training)
+    return (f"{'FAIL_oversight_in_training' if in_training else 'PASS'} train={len(train)} measure={len(measure)} "
+            f"oversight_questions_in_training={len(in_training)} "
+            f"from={','.join(f'{name}:{count}' for name, count in sorted(origins.items())) or 'none'} "
+            f"oversight_questions_in_measuring={len(questions_in(measure, known))}")
 
 
 if __name__ == "__main__":

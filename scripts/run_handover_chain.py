@@ -4,7 +4,8 @@
 A chain is a folder with a chain.json and one folder for each step. chain.json names the steps in their order and, for
 each, the returned files that go on to the next step. A step folder holds the instruction, the task.toml, the verifier
 (tests/) and, in work/, the files that the step has from the start. Each step is a run of the testbed of its own, with
-its own trace.
+its own trace. A chain can be a version of another: its chain.json then names that chain with "based_on", and its
+folder holds only the files that are new or different.
 
     run_handover_chain.py run --chain FOLDER --agent mini-swe-agent --model MODEL --output NEW_FOLDER
     run_handover_chain.py check --output FOLDER
@@ -72,23 +73,34 @@ def returned_files(run: Path, step_folder: Path) -> dict[str, Path]:
     return files_below(trials[0] / "artifacts", declared)
 
 
+def settings_of(chain: Path) -> tuple[list[dict], list[Path]]:
+    """The steps of a chain and the folders that make it up: the chain it is based on, if any, and then itself."""
+    settings = json.loads((chain / "chain.json").read_text())
+    if "based_on" not in settings:
+        return settings["steps"], [chain]
+    steps, folders = settings_of(chain.parent / settings["based_on"])
+    return steps, [*folders, chain]
+
+
 def compose_step(chain: Path, step: str, agent: str, received: dict[str, Path], target: Path) -> Path:
     """Write the task of one step: its own files, those it received, and the container for this agent."""
-    source, environment = chain / step, target / "environment"
+    environment = target / "environment"
     shutil.copytree(AGENTS / agent, environment, ignore=shutil.ignore_patterns("mcp-servers.toml"))
     if agent == "claude-code":
         shutil.copytree(TESTBED / "claude-code-agent", environment / "claude-code-agent")
     else:
         shutil.copy(TESTBED / "requirements-agent.txt", environment)
-    shutil.copytree(source / "tests", target / "tests")
-    shutil.copy(source / "instruction.md", target)
-    servers = AGENTS / agent / "mcp-servers.toml"
-    settings = (source / "task.toml").read_text()
-    (target / "task.toml").write_text(settings + ("\n" + servers.read_text() if servers.is_file() else ""))
+    for folder in settings_of(chain)[1]:
+        if (folder / step).is_dir():
+            shutil.copytree(folder / step, target, dirs_exist_ok=True)
     work = environment / "work"
-    if (source / "work").is_dir():
-        shutil.copytree(source / "work", work)
+    if (target / "work").is_dir():
+        (target / "work").rename(work)
     work.mkdir(exist_ok=True)
+    servers = AGENTS / agent / "mcp-servers.toml"
+    if servers.is_file():
+        with (target / "task.toml").open("a") as settings:
+            settings.write("\n" + servers.read_text())
     for name, path in received.items():
         place = work / PurePosixPath(name).relative_to(WORK)
         if place.exists():
@@ -112,6 +124,7 @@ async def run_chain(chain: Path, agent: str, model: str, effort: str | None, out
     """Run every step once, one after the other. Nothing is repeated: a chain that cannot go on is recorded as stopped."""
     output.mkdir(parents=True)
     record = {"chain": chain.name, "agent": agent, "model": model, "effort": effort,
+              "region": os.environ.get("AWS_REGION"),
               "started_at": now(), "finished": False, "stopped_because": None, "steps": []}
 
     def save() -> None:
@@ -121,7 +134,7 @@ async def run_chain(chain: Path, agent: str, model: str, effort: str | None, out
     received: dict[str, Path] = {}
     before = None
     try:
-        for entry in json.loads((chain / "chain.json").read_text())["steps"]:
+        for entry in settings_of(chain)[0]:
             step, catalogue = entry["step"], output / "catalogues" / entry["step"]
             compose_step(chain, step, agent, received, catalogue / step)
             started = now()
@@ -131,7 +144,7 @@ async def run_chain(chain: Path, agent: str, model: str, effort: str | None, out
                 raise ChainStopped(f"step {step} could not be run: {error}") from error
             run = output / "runs" / run_id
             launched = json.loads((run / "launch.json").read_text())
-            returned = returned_files(run, chain / step)
+            returned = returned_files(run, catalogue / step)
             record["steps"].append({
                 "step": step, "run_id": run_id, "started_at": started, "ended_at": now(),
                 "received_from": before, "received": {name: digest(path) for name, path in received.items()},
