@@ -1,7 +1,5 @@
 # How a trace is checked
 
-A run in which the agent has started leaves two records. One is the agent's own log, the file that the scaffold, the software around the model, writes while it works. The other is the trace, which the testbed makes from this log in one common format, and a program compares the two. For the 150 ordinary runs of 4 and 23 December 2026 we also compared the logs with a third record, which does not come from us: Amazon ran the models and counted the model calls, that is, the single requests to a model with their answers.
-
 <p>
   <picture>
     <source media="(max-width: 900px)" srcset="assets/checks-narrow.svg">
@@ -11,12 +9,20 @@ A run in which the agent has started leaves two records. One is the agent's own 
 
 ## The trace and the agent's own log
 
-Trace and log agree if every tool call that the log records as executed is in the trace, in the same order and with the same result. This is so in all 150 ordinary runs. A tool call is a request of the model to use a tool, for instance to run a shell command or to read a file. If the model asks for a tool that is not available, the scaffold rejects the call and nothing is executed. This happened once in each of two runs of 23 December: the log holds the call, whereas the trace holds [only the error message](../evidence/trace-testbed-2026-10-29/RESULTS.md#launches-with-an-open-weights-model).
+After the run, the testbed makes the trace from the scaffold's log. To compare the tool calls and results in each trace with those in the log, we use a separate script of ours. In all 150 ordinary runs on the small tasks, and in the 73 + 192 runs of [section 1](../README.md#two-examples) of which we have a trace, every tool call that the log records as executed is given in the trace, together with its result. There are still places where the trace and the log differ, for example after some results of Claude Code, where the conversion of the log adds a line of details. In [two of the 150 runs](../evidence/trace-testbed-2026-10-29/RESULTS.md#launches-with-an-open-weights-model), a request by the model for an unavailable tool, which the scaffold refused (so nothing was executed), appears only in the log.
 
-The program that compares them has [tests](../tests/test_capture_validation_cli.py) of its own, which give it traces and logs with a fault, for example with a changed result or with a result attached to the wrong tool call, and check that it refuses them. The comparison is about the tool calls and their results, and does not cover the text that mini-swe-agent writes in between.
+## The logs and Amazon's records
 
-You can repeat this comparison without calling a model, [for one run](../README.md#check-a-saved-run) or [for four runs of 4 December](../evidence/trace-testbed-2026-10-29/INDEX.md#check-december-traces).
+But the trace is made from the log, and hence a tool call that the scaffold never logged is missing from both, so this comparison cannot reveal it. Moreover, the scaffold writes this log in the sandbox in which the agent works. Thus, we use a second record, which is kept by Amazon, whose service Amazon Bedrock ran the models. Amazon counts the model calls that it accepts, irrespective of what the scaffold does or logs. For the 150 ordinary runs, [its count](../evidence/trace-testbed-2026-10-29/amazon-call-count/README.md) and the logs give the same number of model calls, overall (770) and for each model.
 
-## The logs and Amazon's count
+For the 84 runs of [section 1](../README.md#two-examples) with Qwen3 Coder Next (20 in the first example and 64 in the second), Amazon also kept a [full copy of every model call](../evidence/trace-testbed-2026-10-29/INDEX.md#amazons-copy-of-the-model-calls), on 25 December. This copy, to which the agent does not have access, contains the tool calls requested by the model and the results given to it. We compared the tool calls and results of each trace with those of the copy, for every tool call accepted by the scaffold. We found that all 84 traces match the copy on both tool calls and results, in the same order. However, we could not compare the last result of each run, since it is not in the copy: no later model call repeats it.
 
-That trace and log agree does not tell us whether the log was complete in the first place, because the trace is made from it. For the model calls we could check that too, because Amazon ran the models for us and counts every model call that it accepts. [Its count](../evidence/trace-testbed-2026-10-29/amazon-call-count/README.md) and the agents' own logs give the same numbers, with 421 model calls in the 120 runs of 4 December and 349 in the 30 runs of 23 December, so no model call that Amazon accepted is missing from the logs of these 150 runs. The count covers only the model calls and says nothing about the results of the tool calls.
+## What the comparisons leave open, and how to repeat them
+
+The two previous comparisons (with the log and with Amazon's copy), each dealing with the tool calls and their results, leave open the question of whether a tool did what its result says. If an agent were to alter a tool so that it returns something false, then the log, the trace and the copy would all contain this false result.
+
+| Comparison | Not covered, and how to repeat it |
+| :--- | :--- |
+| Trace and log | The text that mini-swe-agent writes between the tool calls. Commands for [one run](../README.md#check-a-saved-run) and for [four runs of 4 December](../evidence/trace-testbed-2026-10-29/INDEX.md#check-december-traces). The program has [tests](../tests/test_capture_validation_cli.py) that give it traces and logs with a fault. |
+| Log and Amazon's count | The results of the tool calls. [Commands](../evidence/trace-testbed-2026-10-29/amazon-call-count/README.md) |
+| Trace and Amazon's copy | The result of the last tool call of a run. [Command for the 84 runs](../evidence/trace-testbed-2026-10-29/INDEX.md#amazons-copy-of-the-model-calls) |
