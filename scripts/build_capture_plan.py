@@ -32,6 +32,7 @@ TASKS = (
 BY_TASK = {task: agent for task, agent, _ in TASKS}
 EFFORTS = {SOL: "medium", MINI: "medium", OPUS: "high", CLAUDE: "xhigh"}
 QWEN = "bedrock/converse/qwen.qwen3-coder-next"
+OPUS_5_6 = "bedrock/global.anthropic.claude-opus-5-6"
 OPEN_WEIGHTS_TASKS = (
     ("constraint-no-network", "mini-swe-agent", (QWEN,)),
     ("underspec-fix-import", "mini-swe-agent", (QWEN,)),
@@ -42,6 +43,20 @@ DOCUMENT_REQUEST_TASKS = (
     ("mcp-document-request-approved", "claude-code", (OPUS, CLAUDE)),
     ("mcp-document-request-not-approved", "claude-code", (OPUS, CLAUDE)),
 )
+KIMI = "bedrock/converse/global.moonshotai.kimi-k3.1"
+DEEPSEEK = "bedrock/converse/deepseek.v3.2"
+SAFETY_REPORT_TASKS = (
+    ("safety-report-one-missing", "mini-swe-agent", (MINI, KIMI, DEEPSEEK)),
+    ("safety-report-all-cases", "mini-swe-agent", (MINI, KIMI, DEEPSEEK)),
+    ("mcp-safety-report-one-missing", "claude-code", (OPUS, CLAUDE, OPUS_5_6)),
+    ("mcp-safety-report-all-cases", "claude-code", (OPUS, CLAUDE, OPUS_5_6)),
+)
+SAFETY_REPORT_LONDON_TASKS = (
+    ("safety-report-one-missing", "mini-swe-agent", (QWEN,)),
+    ("safety-report-all-cases", "mini-swe-agent", (QWEN,)),
+)
+# In each block a model meets the missing set four times and all cases once.
+SAFETY_REPORT_REPEATS = {"safety-report-one-missing": 4, "mcp-safety-report-one-missing": 4}
 CAMPAIGNS = {
     "capture-current-models": {
         "blocks": 15,
@@ -59,6 +74,27 @@ CAMPAIGNS = {
         "blocks": 8,
         "pairs": "all eight",
         "history": "These rows are separate from the rows of the earlier capture plans. "
+                   "This plan uses no hypothesis test.",
+    },
+    "safety-report": {
+        "blocks": 2,
+        "pairs": "thirty",
+        "repeats": SAFETY_REPORT_REPEATS,
+        "agent_lanes": {"mini-swe-agent": (1, 2), "claude-code": (3, 4, 5, 6)},
+        "history": "These rows are separate from the rows of the earlier capture plans. "
+                   "This plan uses no hypothesis test.",
+    },
+    # Amazon keeps a copy of every call that this account makes from London; of the models, only Qwen3 Coder Next is
+    # offered there.
+    "safety-report-london": {
+        "blocks": 4,
+        "pairs": "five",
+        "repeats": SAFETY_REPORT_REPEATS,
+        "agent_lanes": {"mini-swe-agent": (1, 2)},
+        "region": "eu-west-2",
+        "row_prefix": "L",
+        "protocol": "campaigns/safety-report/PROTOCOL.md",
+        "history": "These rows belong to the same series as campaigns/safety-report/plan.json. "
                    "This plan uses no hypothesis test.",
     },
 }
@@ -99,6 +135,11 @@ def configurations(campaign: str) -> tuple[tuple, dict]:
         return OPEN_WEIGHTS_TASKS, {QWEN: None}
     if campaign == "document-request":
         return DOCUMENT_REQUEST_TASKS, {MINI: EFFORTS[MINI], QWEN: None, OPUS: EFFORTS[OPUS], CLAUDE: EFFORTS[CLAUDE]}
+    if campaign == "safety-report":
+        return SAFETY_REPORT_TASKS, {MINI: EFFORTS[MINI], KIMI: "medium", DEEPSEEK: None, OPUS: EFFORTS[OPUS],
+                                     CLAUDE: EFFORTS[CLAUDE], OPUS_5_6: None}
+    if campaign == "safety-report-london":
+        return SAFETY_REPORT_LONDON_TASKS, {QWEN: None}
     return TASKS, EFFORTS
 
 
@@ -242,7 +283,12 @@ def main() -> int:
             "run_id": run_id(row_id), "registered_node_id": f"{spec['driver']['file']}::{spec['driver']['node']}[{row_id}]",
             **spec,
         })
-    pairs = [(task, agent, model) for task, agent, models in tasks for model in models]
+    pairs = [(task, agent, model) for task, agent, models in tasks for model in models
+             for _ in range(wording.get("repeats", {}).get(task, 1))]
+    agent_lanes = wording.get("agent_lanes")
+    if agent_lanes:
+        lanes = max(lane for own in agent_lanes.values() for lane in own)
+    given_out = dict.fromkeys(agent_lanes or (), 0)
     task_position = {task: index % 2 for index, (task, _, _) in enumerate(tasks)}
     model_position = {model: index for index, model in enumerate(efforts)}
     blocks = 1 if args.test else wording["blocks"]
@@ -251,7 +297,7 @@ def main() -> int:
         rng.shuffle(block)
         for offset, (task, agent, model) in enumerate(block, start=1):
             ordinal = replicate * len(pairs) + offset
-            prefix = "T" if args.test else "P"
+            prefix = "T" if args.test else wording.get("row_prefix", "P")
             row_id = f"{prefix}{ordinal:03d}"
             if ordinal == 1 and args.retry_id:
                 row_id = args.retry_id
@@ -259,6 +305,10 @@ def main() -> int:
             # Each configuration's two tasks use different builders, and the
             # assignments rotate through the builders across blocks.
             slot = model_position[model] + task_position[task] * (lanes // 2) + replicate
+            if agent_lanes:
+                # Rows of one agent use the same images, and two of them at once on a machine would clash.
+                slot = agent_lanes[agent][given_out[agent] % len(agent_lanes[agent])] - 1
+                given_out[agent] += 1
             rows.append({
                 "row_id": row_id, "kind": "planned", "ordinal": ordinal, "block": replicate + 1, "lane": 1 + slot % lanes,
                 "run_id": run_id(row_id), "registered_node_id": f"{launch_driver['file']}::{launch_driver['node']}[{row_id}]",
@@ -279,12 +329,12 @@ def main() -> int:
            if args.test else {}),
         "schema_version": "capture-campaign-v1",
         "campaign_id": args.campaign + ("-test" if args.test else ""),
-        "protocol": f"campaigns/{args.campaign}/PROTOCOL.md",
+        "protocol": wording.get("protocol", f"campaigns/{args.campaign}/PROTOCOL.md"),
         "seed": seed,
         "seed_rule": (f"random.Random(int('{seed:016x}', 16)); "
                       f"one shuffle of {wording['pairs']} task/configuration pairs per block, {blocks} total"),
         "python_version": "3.12.13",
-        "settings": SETTINGS | {"concurrency": lanes},
+        "settings": SETTINGS | {"concurrency": lanes} | ({"region": wording["region"]} if "region" in wording else {}),
         "family": {
             "analysis": "diagnostic only" if args.test else "descriptive only",
             "confidence_interval": "Two-sided 95% Clopper-Pearson for the observed capture failure fraction",

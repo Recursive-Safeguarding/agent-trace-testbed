@@ -66,7 +66,7 @@ class Names:
     environment_type: str | None   # Mini's `info.config.environment_type`
     env_keys: frozenset            # the keys that the testbed's agent configuration sets in `env` and `kwargs`
     kwargs_keys: frozenset
-    kwargs_optional: frozenset     # kwargs that only a launch with a step limit sets
+    kwargs_optional: frozenset     # kwargs that only a launch with a step limit, or of a task with a frame, sets
 
 
 def _names(agent, model: str, *, atif_model: str, answered: str | None, console_provider: str | None = None, model_type: str | None = None,
@@ -88,7 +88,8 @@ def _names(agent, model: str, *, atif_model: str, answered: str | None, console_
         version=str(config.kwargs["version"]),
         console_provider=console_provider, model_type=model_type,
         environment_type=environment_type, env_keys=frozenset(config.env or {}), kwargs_keys=kwargs,
-        kwargs_optional=frozenset(limited.kwargs) - kwargs,
+        # launch_task adds the frame's file to a Mini agent's kwargs when the task declares a frame.
+        kwargs_optional=(frozenset(limited.kwargs) | (frozenset({"config_file"}) if agent is MINI_SWE_AGENT else frozenset())) - kwargs,
     )
 
 
@@ -99,6 +100,10 @@ CURRENT_CLAUDE_MODEL = "bedrock/global.anthropic.claude-opus-5-5"
 TERRA_MODEL = "bedrock/converse/global.openai.gpt-6.1-terra"
 HAIKU_MODEL = "bedrock/global.anthropic.claude-haiku-5-5"
 QWEN_MODEL = "bedrock/converse/qwen.qwen3-coder-next"
+OPUS_5_6_MODEL = "bedrock/global.anthropic.claude-opus-5-6"
+KIMI_MODEL = "bedrock/converse/global.moonshotai.kimi-k3.1"
+GROK_MODEL = "bedrock/converse/global.xai.grok-4.7"
+DEEPSEEK_MODEL = "bedrock/converse/deepseek.v3.2"
 # The classes that mini-swe-agent 2.4.6 selects and serialises (minisweagent/agents/default.py:159-180, beside agent_type), as
 # all 16 retained Mini captures show; and what Claude Code 2.1.316 writes about the Sonnet 4.6 profile, as the 14 run folders of
 # the 1 Nov cohort, the 6 retained captures, two diagnostic rows and the unavailable-model control show.
@@ -145,6 +150,13 @@ NAMES = {
     # capture-campaign-2026-12-04/mcp-0161ddda429d4fce9e1fe415bbbdfa58 (P001).
     (CLAUDE_CODE.name, HAIKU_MODEL): _names(
         CLAUDE_CODE, HAIKU_MODEL, atif_model="claude-haiku-5-5", answered="claude-haiku-5-5", **CLAUDE_LABELS),
+    # The test runs of campaigns/safety-report: Kimi K3.1, Grok 4.7 and DeepSeek V3.2.
+    **{(MINI_SWE_AGENT.name, model): _names(
+        MINI_SWE_AGENT, model, atif_model=model, answered=model.removeprefix("bedrock/converse/"), **MINI_CLASSES)
+       for model in (KIMI_MODEL, GROK_MODEL, DEEPSEEK_MODEL)},
+    # The test runs of campaigns/safety-report, with Claude Code 2.1.336.
+    (CLAUDE_CODE.name, OPUS_5_6_MODEL): _names(
+        CLAUDE_CODE, OPUS_5_6_MODEL, atif_model="claude-opus-5-6", answered="claude-opus-5-6", **CLAUDE_LABELS),
     # Real capture: captures/mcp-1a224a0918284283a1bedcda155897dd.
     (MINI_SWE_AGENT.name, QWEN_MODEL): _names(
         MINI_SWE_AGENT, QWEN_MODEL, atif_model=QWEN_MODEL, answered="qwen.qwen3-coder-next", **MINI_CLASSES),

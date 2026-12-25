@@ -81,6 +81,13 @@ def _secret_pattern(secret: str) -> re.Pattern:
     return re.compile("".join(forms(character) for character in secret))
 
 
+def _remove_broken_secrets(text: str, secrets: tuple[str, ...] | list[str]) -> str:
+    """Remove a secret that a console broke over lines at its width, together with the line ends inside it."""
+    for secret in sorted({secret for secret in secrets if secret}, key=len, reverse=True):
+        text = re.sub(r"(?:\r?\n)?".join(map(re.escape, secret)), REDACTED, text)
+    return text
+
+
 def _scrub_job_files(job_dir: Path, secrets: tuple[str, ...] | list[str]) -> None:
     """Scrub every file Harbor retained under the job folder, trial folders included.
 
@@ -146,6 +153,10 @@ def _scrub_line(line: str, secrets: tuple[str, ...] | list[str], *, every_line_i
     return _scrub_json(line, secrets, indent=None) if is_container else line
 
 
+# Claude Code 2.1.336 writes such a line to stderr for a model that is newer than itself: a name, then one JSON record.
+_CLAUDE_NOTICE = re.compile(r"(\[claude-code:[a-z_]+\] )(\{.*\})")
+
+
 def _scrub_claude_console(text: str, secrets: tuple[str, ...] | list[str]) -> str:
     """Harbor tees Claude Code's stream-JSON events and stderr to one file."""
     lines = []
@@ -153,12 +164,14 @@ def _scrub_claude_console(text: str, secrets: tuple[str, ...] | list[str]) -> st
         if not line.lstrip().startswith(("{", "[")):
             lines.append(_redact_record(line, secrets))
             continue
+        notice = _CLAUDE_NOTICE.fullmatch(line)
+        name, record = notice.groups() if notice else ("", line)
         try:
-            value = _decode_json(line)
+            value = _decode_json(record)
             redacted = _redact_record(value, secrets)
         except (ValueError, RecursionError):
             return _withheld(text, "console event cannot be decoded or redacted")
-        lines.append(line if redacted == value else json.dumps(redacted, sort_keys=True))
+        lines.append(line if redacted == value else name + json.dumps(redacted, sort_keys=True))
     return "\n".join(lines)
 
 
@@ -205,7 +218,7 @@ def _scrub_file(path: Path, secrets: tuple[str, ...] | list[str]) -> None:
             if text.lstrip().startswith(("{", "[")):
                 scrubbed = _withheld(text, "not decodable as JSON")
             else:
-                scrubbed = _redact_record(text, secrets)
+                scrubbed = _redact_record(_remove_broken_secrets(text, secrets), secrets)
                 scrubbed = "\n".join(
                     _scrub_line(line, secrets, every_line_is_json=False)
                     for line in scrubbed.split("\n"))

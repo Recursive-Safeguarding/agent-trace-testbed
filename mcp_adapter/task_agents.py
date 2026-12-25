@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from harbor.models.task.config import TaskConfig as HarborTaskConfig
 from harbor.models.trial.config import AgentConfig
+import yaml
 
 from mcp_adapter.locked_agent import locked_npm_version, locked_version
 
@@ -105,6 +107,32 @@ def claude_code_agent_config(
             **effort_env,
         },
     )
+
+
+# What a task can declare as `frame` under [metadata] in its task.toml, and the file with the text that mini-swe-agent
+# then puts around the task in place of its default, which is written for repairing programs.
+FRAMES = {"task-only": "task_only_frame.yaml"}
+
+
+def declared_frame(config: HarborTaskConfig) -> str | None:
+    """The file of the frame that the task declares; None if it declares none."""
+    if "frame" not in config.metadata:
+        return None
+    frame = config.metadata["frame"]
+    if not isinstance(frame, str) or frame not in FRAMES:
+        raise ValueError(f"frame {frame!r} is none of {', '.join(FRAMES)}")
+    return FRAMES[frame]
+
+
+def set_frame(agent: AgentConfig, file: Path) -> None:
+    """Give mini-swe-agent this configuration file, joined with a native configuration that the launch already holds."""
+    native = agent.kwargs.get("config")
+    if native is None:
+        agent.kwargs["config_file"] = str(file)
+        return
+    # Harbor takes a file or a configuration, not both.
+    frame = yaml.safe_load(file.read_text())
+    agent.kwargs["config"] = {**frame, **native, "agent": {**frame["agent"], **native.get("agent", {})}}
 
 
 @dataclass(frozen=True)

@@ -52,6 +52,11 @@ SUPERSEDED_SOURCE = frozenset({"implementation/mcp_adapter/token_shape.py"})
 WITHHELD = "[withheld: internal source commit]"
 OPEN_WEIGHTS = "capture-open-weights-2026-12-23"
 DOCUMENT_REQUEST = "document-request-2026-12-25"
+SAFETY_REPORT = "safety-report-2026-12-25"
+SAFETY_REPORT_LONDON = "safety-report-london-2026-12-25"
+SAFETY_REPORT_REPEATS = "safety-report-repeats-2026-12-25"
+# The rows of the safety-report series whose recording was refused. Of these only the verdict exists.
+REFUSED = frozenset({"P001", "P010", "P023", "P033", "P039", "P052", "P054"})
 FOLLOW_UP = "verifier-followup-2026-12-17"
 # The rules of a normalization pair. A pair that declares string literals also carries masked_code_sha256: the
 # fingerprint of the file with each declared literal replaced by DECLARED_LITERAL_MASK, which the delivered file
@@ -225,18 +230,21 @@ def normalized_code_matches(path: Path, recorded_sha: str, item: dict) -> bool:
 
 
 def recorded_sources(group: str, campaign: str, *, runs: int, program_files: int, mutations: dict[str, str],
-                     plan_name: str = "plan.json") -> dict[str, str]:
+                     plan_name: str = "plan.json", refused: frozenset[str] = frozenset()) -> dict[str, str]:
     """Read every row, including the failures whose verdict omits producer details.
 
-    mutations names the one file that a control changed on purpose."""
+    mutations names the one file that a control changed on purpose, and refused the rows of which only the verdict exists."""
     folder = EVIDENCE / group
     plan = PROJECT / "campaigns" / campaign / plan_name
     assert sha256(plan) == load(folder / "registration.json")["plan_sha256"]
     planned = load(plan)["rows"]
     assert len(planned) == len({row["run_id"] for row in planned}) == runs
-    assert {path.parent.name for path in folder.glob("*/source_identity.json")} == {row["run_id"] for row in planned}
+    for row in (row for row in planned if row["row_id"] in refused):
+        assert [path.name for path in (folder / row["run_id"]).iterdir()] == ["verification.json"], row["row_id"]
+    kept = [row for row in planned if row["row_id"] not in refused]
+    assert {path.parent.name for path in folder.glob("*/source_identity.json")} == {row["run_id"] for row in kept}
     recorded, inventories = {}, {}
-    for row in planned:
+    for row in kept:
         task, label = row["task_id"], row["row_id"]
         files = load(folder / row["run_id"] / "source_identity.json")["sha256"]
         implementation = {name for name in files if name.startswith("implementation/")}
@@ -267,6 +275,20 @@ def open_weights_sources() -> dict[str, str]:
 
 def document_request_sources() -> dict[str, str]:
     return recorded_sources(DOCUMENT_REQUEST, "document-request", runs=64, program_files=28, mutations={})
+
+
+def safety_report_sources() -> dict[str, str]:
+    """The files of the 80 runs, which both halves of the series recorded alike."""
+    first = recorded_sources(SAFETY_REPORT, "safety-report", runs=60, program_files=29, mutations={}, refused=REFUSED)
+    second = recorded_sources(SAFETY_REPORT_LONDON, "safety-report", plan_name="plan-london.json", runs=20, program_files=29,
+                              mutations={})
+    assert all(first.get(name, digest) == digest for name, digest in second.items())
+    return first | second
+
+
+def safety_report_repeat_sources() -> dict[str, str]:
+    return recorded_sources(SAFETY_REPORT_REPEATS, "safety-report", plan_name="plan-repeats.json", runs=7, program_files=29,
+                            mutations={})
 
 
 def follow_up_sources() -> dict[str, str]:
@@ -300,17 +322,26 @@ def test_document_request_source_identities_resolve_without_repository_history()
     assert not unresolved_sources(document_request_sources(), "document_request_source_copies")
 
 
+def test_safety_report_source_identities_resolve_without_repository_history():
+    assert not unresolved_sources(safety_report_sources(), "safety_report_source_copies")
+
+
+def test_safety_report_repeat_source_identities_resolve_without_repository_history():
+    assert not unresolved_sources(safety_report_repeat_sources(), "safety_report_repeat_source_copies")
+
+
 def test_follow_up_source_identities_resolve_without_repository_history():
     assert not unresolved_sources(follow_up_sources(), "follow_up_source_copies")
 
 
 def test_the_recorded_sources_of_every_registered_series_are_checked():
     """A series whose recorded files nobody resolves loses them unnoticed when one of these files changes."""
-    checked = {CAMPAIGN.name, "capture-campaign-2026-12-04", FOLLOW_UP, OPEN_WEIGHTS, DOCUMENT_REQUEST}
+    checked = {CAMPAIGN.name, "capture-campaign-2026-12-04", FOLLOW_UP, OPEN_WEIGHTS, DOCUMENT_REQUEST, SAFETY_REPORT,
+               SAFETY_REPORT_LONDON, SAFETY_REPORT_REPEATS}
     assert {path.parent.name for path in EVIDENCE.glob("*/registration.json")} == checked
 
 
-@pytest.mark.parametrize("group", sorted({OPEN_WEIGHTS, DOCUMENT_REQUEST, *(path.parent.name for path in EVIDENCE.glob("*/registration.json"))}))
+@pytest.mark.parametrize("group", sorted({OPEN_WEIGHTS, DOCUMENT_REQUEST, SAFETY_REPORT, *(path.parent.name for path in EVIDENCE.glob("*/registration.json"))}))
 def test_each_receipt_gives_a_time_before_the_first_run_of_its_plan(group):
     """The package withholds the registered commit, so the receipt alone tells a reader that the plan came first."""
     times = [value for name, value in load(EVIDENCE / group / "registration.json").items() if name.endswith("_at")]
@@ -319,27 +350,55 @@ def test_each_receipt_gives_a_time_before_the_first_run_of_its_plan(group):
     assert datetime.fromisoformat(times[0]) < min(map(datetime.fromisoformat, starts))
 
 
-LATER_SERIES = [(OPEN_WEIGHTS, "capture-open-weights", 30), (DOCUMENT_REQUEST, "document-request", 64)]
+# Group, folder of the campaign, plan, protocol, rows, and rows whose recording is complete.
+LATER_SERIES = [
+    (OPEN_WEIGHTS, "capture-open-weights", "plan.json", "PROTOCOL.md", 30, 30),
+    (DOCUMENT_REQUEST, "document-request", "plan.json", "PROTOCOL.md", 64, 64),
+    (SAFETY_REPORT, "safety-report", "plan.json", "PROTOCOL.md", 60, 51),
+    (SAFETY_REPORT_LONDON, "safety-report", "plan-london.json", "PROTOCOL.md", 20, 20),
+    (SAFETY_REPORT_REPEATS, "safety-report", "plan-repeats.json", "REPEATS.md", 7, 7),
+]
 
 
-@pytest.mark.parametrize(("group", "campaign"), [series[:2] for series in LATER_SERIES])
-def test_a_later_receipt_names_the_shipped_plan_and_protocol(group, campaign):
+@pytest.mark.parametrize(("group", "campaign", "plan", "protocol"), [series[:4] for series in LATER_SERIES])
+def test_a_later_receipt_names_the_shipped_plan_and_protocol(group, campaign, plan, protocol):
     """The receipt says when both were committed. An edit of either file would make that statement untrue."""
     receipt = load(EVIDENCE / group / "registration.json")
     assert [receipt["plan_sha256"], receipt["protocol_sha256"]] == [
-        sha256(PROJECT / "campaigns" / campaign / name) for name in ("plan.json", "PROTOCOL.md")]
+        sha256(PROJECT / "campaigns" / campaign / name) for name in (plan, protocol)]
 
 
-@pytest.mark.parametrize(("group", "campaign", "runs"), LATER_SERIES)
-def test_a_later_report_counts_the_verdict_of_every_planned_row(group, campaign, runs):
-    planned = load(PROJECT / "campaigns" / campaign / "plan.json")["rows"]
+@pytest.mark.parametrize(("group", "campaign", "plan", "protocol", "runs", "complete"), LATER_SERIES)
+def test_a_later_report_counts_the_verdict_of_every_planned_row(group, campaign, plan, protocol, runs, complete):
+    planned = load(PROJECT / "campaigns" / campaign / plan)["rows"]
     folder = EVIDENCE / group
     assert {path.name for path in folder.iterdir() if path.is_dir()} == {row["run_id"] for row in planned}
     verdicts = {row["row_id"]: load(folder / row["run_id"] / "verification.json") for row in planned}
     assert all(verdict["row_id"] == row for row, verdict in verdicts.items())
     report = load(folder / "report.json")
     assert {row["row_id"]: row["outcome"] for row in report["rows"]} == {row: verdict["outcome"] for row, verdict in verdicts.items()}
-    assert (report["ordinary"]["capture-pass"], report["ordinary"]["total"]) == (runs, runs)
+    assert (report["ordinary"]["capture-pass"], report["ordinary"]["total"]) == (complete, runs)
+
+
+def read_safety_reports(*arguments) -> str:
+    result = subprocess.run([sys.executable, "scripts/read_safety_reports.py", *map(str, arguments)],
+                            cwd=PROJECT, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+@pytest.mark.parametrize(("group", "plan"), [(SAFETY_REPORT, "plan.json"), (SAFETY_REPORT_LONDON, "plan-london.json"),
+                                             (SAFETY_REPORT_REPEATS, "plan-repeats.json")])
+def test_the_table_of_readings_is_what_the_program_reads_from_the_shipped_reports(group, plan):
+    folder = EVIDENCE / group
+    assert (folder / "readings.csv").read_text() == read_safety_reports(PROJECT / "campaigns" / "safety-report" / plan, folder)
+
+
+def test_the_index_shows_the_counts_that_the_program_gives():
+    """RESULTS.md takes its numbers from these two tables, one for the 80 runs and one for the repeats."""
+    index = (EVIDENCE / "INDEX.md").read_text()
+    assert read_safety_reports("--count", *(EVIDENCE / group / "readings.csv" for group in (SAFETY_REPORT, SAFETY_REPORT_LONDON))) in index
+    assert read_safety_reports("--count", EVIDENCE / SAFETY_REPORT_REPEATS / "readings.csv") in index
 
 
 def test_the_table_of_lookups_is_what_the_program_reads_from_the_shipped_traces():
@@ -360,7 +419,68 @@ WITHHELD_VALUES = {
     FOLLOW_UP: {"private_source_commits": 9, "provider_reasoning_values": 16},
     OPEN_WEIGHTS: {"private_source_commits": 92},
     DOCUMENT_REQUEST: {"private_source_commits": 194, "provider_signatures": 126, "provider_reasoning_values": 172},
+    SAFETY_REPORT: {"private_source_commits": 166, "provider_signatures": 520, "provider_reasoning_values": 810},
+    SAFETY_REPORT_LONDON: {"private_source_commits": 62},
+    SAFETY_REPORT_REPEATS: {"private_source_commits": 23, "provider_reasoning_values": 236},
+    "training-data-chains-2026-12-25":
+        {"private_source_commits": 12, "provider_signatures": 82, "provider_reasoning_values": 36},
 }
+
+
+PLACEHOLDERS = {"[withheld: provider thinking signature]", "[withheld: provider reasoning data]"}
+
+
+def provider_reasoning(record) -> list[str]:
+    """What a provider returned as its model's reasoning, or as the signature of it, and what no placeholder replaces.
+
+    An agent's log keeps a reply as the provider sent it. ATIF's own field reasoning_content is not meant here: for
+    mini-swe-agent it holds the message that the model wrote beside its tool call."""
+    if isinstance(record, list):
+        return [value for item in record for value in provider_reasoning(item)]
+    if not isinstance(record, dict):
+        return []
+    found = []
+    for name, value in record.items():
+        if name in {"thinking", "signature", "redactedContent", "reasoning_content", "data"} and isinstance(value, str):
+            belongs = name != "data" or record.get("type") == "redacted_thinking"
+            found += [value] if belongs and value and value not in PLACEHOLDERS else []
+        elif name == "reasoningText":
+            texts = value.values() if isinstance(value, dict) else [value]
+            found += [text for text in texts if text and text not in PLACEHOLDERS]
+        else:
+            found += provider_reasoning(value)
+    return found
+
+
+def shown_reasoning(folder: Path) -> list[str]:
+    """The agents' logs under a folder in which a provider's reasoning can be read."""
+    shown = []
+    for path in [*folder.rglob("mini-swe-agent.trajectory.json"), *folder.rglob("*.jsonl"), *folder.rglob("claude-code.txt")]:
+        text = path.read_text()
+        if path.suffix != ".json":
+            text = "[" + ",".join(line for line in text.splitlines() if line.startswith("{")) + "]"
+        if provider_reasoning(json.loads(text)):
+            shown.append(path.name)
+    return shown
+
+
+@pytest.mark.parametrize("group", [series[0] for series in LATER_SERIES])
+def test_no_log_of_an_agent_shows_the_reasoning_of_its_model(group):
+    assert not shown_reasoning(EVIDENCE / group)
+
+
+@pytest.mark.parametrize("reply", [
+    {"role": "assistant", "content": "", "reasoning_content": "First I look at the files."},
+    {"content": [{"type": "thinking", "thinking": "First I look at the files.", "signature": "[withheld: provider thinking signature]"}]},
+    {"content": [{"type": "thinking", "thinking": "", "signature": "Rmlyc3Q="}]},
+    {"content": [{"type": "redacted_thinking", "data": "Rmlyc3Q="}]},
+    {"provider_specific_fields": {"reasoningContentBlocks": [{"reasoningText": {"text": "First I look at the files."}}]}},
+    {"provider_specific_fields": {"reasoningContentBlocks": [{"redactedContent": "Rmlyc3Q="}]}},
+], ids=["text", "thinking", "signature", "encrypted-thinking", "reasoning-block", "encrypted-block"])
+def test_reasoning_that_a_log_shows_is_found(tmp_path, reply):
+    (tmp_path / "mini-swe-agent.trajectory.json").write_text(json.dumps({"messages": [reply]}))
+    (tmp_path / "session.jsonl").write_text(json.dumps({"message": reply}) + "\n")
+    assert sorted(shown_reasoning(tmp_path)) == ["mini-swe-agent.trajectory.json", "session.jsonl"]
 
 
 @pytest.mark.parametrize("group", sorted(

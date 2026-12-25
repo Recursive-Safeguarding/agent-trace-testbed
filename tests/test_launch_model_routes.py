@@ -115,10 +115,70 @@ def test_the_document_request_plan_gives_each_model_both_versions_in_every_block
         assert read_live_row(output, row_id=row["row_id"]).rows == [row]
 
 
+ELSEWHERE = {
+    ("", "mini-swe-agent", "bedrock/converse/global.openai.gpt-6.1-terra", "medium"),
+    ("", "mini-swe-agent", "bedrock/converse/global.moonshotai.kimi-k3.1", "medium"),
+    ("", "mini-swe-agent", "bedrock/converse/deepseek.v3.2", None),
+    ("mcp-", "claude-code", "bedrock/global.anthropic.claude-opus-5-5", "high"),
+    ("mcp-", "claude-code", "bedrock/global.anthropic.claude-haiku-5-5", "xhigh"),
+    # Claude Code 2.1.336 does not know Claude Opus 5.6 and sends no effort with its requests.
+    ("mcp-", "claude-code", "bedrock/global.anthropic.claude-opus-5-6", None),
+}
+IN_LONDON = {("", "mini-swe-agent", OPEN_WEIGHTS_MODEL, None)}
+
+
+@pytest.mark.parametrize("campaign, region, models, blocks", [
+    ("safety-report", "us-east-1", ELSEWHERE, 2), ("safety-report-london", "eu-west-2", IN_LONDON, 4),
+])
+def test_in_each_block_of_the_safety_report_every_model_meets_the_missing_set_four_times_and_all_cases_once(
+    tmp_path, campaign, region, models, blocks,
+):
+    output = tmp_path / "plan.json"
+    subprocess.run([sys.executable, "scripts/build_capture_plan.py", "--campaign", campaign,
+                    "--output", str(output), "--apply"],
+                   cwd=CURRENT_PLANS.parents[1], check=True, capture_output=True)
+
+    plan = json.loads(output.read_text())
+    rows = plan["rows"]
+
+    expected = Counter()
+    for prefix, agent, model, effort in models:
+        expected[agent, model, effort, prefix + "safety-report-one-missing"] = 4
+        expected[agent, model, effort, prefix + "safety-report-all-cases"] = 1
+    assert {row["block"] for row in rows} == set(range(1, blocks + 1))
+    for block in range(1, blocks + 1):
+        assert Counter((row["agent"], row["model"], row["effort"], row["task_id"])
+                       for row in rows if row["block"] == block) == expected
+    assert plan["settings"]["region"] == region
+    assert plan["protocol"] == "campaigns/safety-report/PROTOCOL.md"
+    # The two plans are one series, so that a row ID names one run.
+    assert {row["row_id"][0] for row in rows} == {"L" if region == "eu-west-2" else "P"}
+    assert len({row["row_id"] for row in rows}) == len({row["run_id"] for row in rows}) == len(rows)
+    from mcp_adapter.capture_plan import read_live_row
+    for row in rows:
+        assert read_live_row(output, row_id=row["row_id"]).rows == [row]
+
+
+@pytest.mark.parametrize("campaign", ["safety-report", "safety-report-london"])
+def test_the_two_agents_of_the_safety_report_never_share_a_lane(tmp_path, campaign):
+    """Two rows that build the same image at the same moment on one machine clash, so each lane has one kind of image."""
+    output = tmp_path / "plan.json"
+    subprocess.run([sys.executable, "scripts/build_capture_plan.py", "--campaign", campaign,
+                    "--output", str(output), "--apply"],
+                   cwd=CURRENT_PLANS.parents[1], check=True, capture_output=True)
+    plan = json.loads(output.read_text())
+    agents = {}
+    for row in plan["rows"]:
+        agents.setdefault(row["lane"], set()).add(row["agent"])
+    assert sorted(agents) == list(range(1, plan["settings"]["concurrency"] + 1))
+    assert all(len(kinds) == 1 for kinds in agents.values())
+
+
 @pytest.mark.parametrize("filename", [
     "capture-current-models/plan.json", "capture-current-models/test-plan.json",
     "capture-open-weights/plan.json", "capture-open-weights/test-plan.json",
     "document-request/plan.json",
+    "safety-report/plan.json", "safety-report/plan-london.json",
 ])
 def test_registered_plan_pairs_have_verifier_names_and_all_rows_are_admitted(filename):
     from mcp_adapter.capture_identity import NAMES

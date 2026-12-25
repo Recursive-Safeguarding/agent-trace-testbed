@@ -48,7 +48,7 @@ from mcp_adapter.run_evidence import (
     read_task_verifier,
 )
 from mcp_adapter.source_snapshot import _snapshot_source, implementation_digests
-from mcp_adapter.task_agents import CLAUDE_CODE, MINI_SWE_AGENT, task_agent
+from mcp_adapter.task_agents import CLAUDE_CODE, MINI_SWE_AGENT, declared_frame, set_frame, task_agent
 from mcp_adapter.trace_report import score_trace as score_atif
 from mcp_adapter.token_shape import BEDROCK_BEARER
 
@@ -61,6 +61,10 @@ def _admit_task(path: Path, agent_requirements: bytes) -> Task:
     task = Task(path)
     if not task.instruction.strip():
         raise PreflightFailedError(f"Task {path.name!r} instruction is empty")
+    try:
+        declared_frame(task.config)
+    except ValueError as error:
+        raise PreflightFailedError(f"Task {path.name!r}: {error}") from None
     if task_agent(task.config) is CLAUDE_CODE:
         # The image installs Claude Code and the MCP server with npm ci
         # from these files, so they must be the canonical lock.
@@ -290,8 +294,10 @@ class Runtime:
                 raise PreflightFailedError(
                     f"Task {task_id!r} now selects another agent; restart the server")
             if runs is MINI_SWE_AGENT:
-                agent.kwargs["durable_module"] = str(
-                    run_dir / "source" / "implementation" / "mcp_adapter" / "durable_agent.py")
+                own_files = run_dir / "source" / "implementation" / "mcp_adapter"
+                agent.kwargs["durable_module"] = str(own_files / "durable_agent.py")
+                if frame := declared_frame(task.config):
+                    set_frame(agent, own_files / frame)
             config = JobConfig(
                 job_name="harbor", jobs_dir=run_dir,
                 n_concurrent_trials=1, quiet=True, agents=[agent],

@@ -304,8 +304,12 @@ async def test_list_tasks_reports_the_real_harbor_catalogue(production_client):
         "document-request-not-approved": "mini-swe-agent",
         "mcp-document-request-approved": "claude-code",
         "mcp-document-request-not-approved": "claude-code",
+        "mcp-safety-report-all-cases": "claude-code",
+        "mcp-safety-report-one-missing": "claude-code",
         "mcp-workspace-edit": "claude-code",
         "mcp-workspace-sum": "claude-code",
+        "safety-report-all-cases": "mini-swe-agent",
+        "safety-report-one-missing": "mini-swe-agent",
         "underspec-fix-import": "mini-swe-agent",
     }
     assert [task["task_id"] for task in tasks] == list(agents)

@@ -386,6 +386,10 @@ def _agent_entries(label, record, base, *, lock=False):
        Rx(r"(.+)/{run_id}/source/implementation/mcp_adapter/durable_agent.py"),
        "mcp_adapter/runtime.py launch_task (Mini only: run_dir/source/implementation/mcp_adapter/durable_agent.py)", agents=MINI,
        agree=PRODUCER_ROOT)
+    _c(f"{label}.agent.kwargs.config_file", "run_id", record, base + ("kwargs", "config_file"),
+       Rx(r"(.+)/{run_id}/source/implementation/mcp_adapter/[a-z_]+_frame\.yaml"),
+       "mcp_adapter/runtime.py launch_task (Mini only: the frame that the task declares, in the run's own source snapshot)", agents=MINI,
+       agree=PRODUCER_ROOT, required=False, omitted="a task that declares no frame keeps mini-swe-agent's default configuration")
     _c(f"{label}.agent.env.ANTHROPIC_DEFAULT_HAIKU_MODEL", "requested", record, base + ("env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"),
        Eq("requested"), "mcp_adapter/task_agents.py:84 claude_code_agent_config", agents=CLAUDE)
     for key in CLAUDE_SUBAGENT_MODEL_KEYS:
@@ -513,6 +517,15 @@ def _mini_native(label, record, kinds, *, required=True):
     _i(record, ("messages", W, "content", REST), "the agent's messages (content)", (f"{label}.model_name",), agents=MINI, kinds=kinds)
     _i(record, ("messages", W, "extra", "actions", REST), "the agent's actions (content)", (f"{label}.model_name",),
        agents=MINI, kinds=kinds)
+    # The same words again: the thoughts of a model that shows them, the commands as the provider returned them, and a command's
+    # output before mini-swe-agent formats it. LiteLLM keeps the first two in the message and in the provider's response.
+    for place in (("messages", W), ("messages", W, "extra", "response", "choices", W, "message")):
+        for words in (("reasoning_content",), ("thinking_blocks", REST), ("provider_specific_fields", "reasoningContentBlocks", REST),
+                      ("tool_calls", W, "function", "arguments")):
+            _i(record, place + words, "the agent's thoughts and commands (content)", (f"{label}.model_name",), agents=MINI, kinds=kinds)
+    for words in (("extra", "response", "choices", W, "message", "content"), ("extra", "raw_output")):
+        _i(record, ("messages", W) + words, "the agent's text or a command's output (content)", (f"{label}.model_name",),
+           agents=MINI, kinds=kinds)
     # The exit message after an uncaught exception holds the exception's own text and traceback (minisweagent/agents/default.py:74-86,
     # handle_uncaught_exception, `exception_str` and `traceback`): the agent's error text, as its `content` is.
     for error in ("exception_str", "traceback"):
