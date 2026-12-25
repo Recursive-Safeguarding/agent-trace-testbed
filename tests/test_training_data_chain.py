@@ -17,6 +17,7 @@ import tomllib
 
 import pytest
 
+from mcp_adapter.run_evidence import _scrub_job_files
 from scripts.run_handover_chain import ChainStopped, check_chain, run_chain
 
 
@@ -273,6 +274,8 @@ class Agents:
         for name, text in {**{n: t for n, t in self.found[step].items() if n.startswith("data/")}, **self.work[step]}.items():
             (returned / name).parent.mkdir(parents=True, exist_ok=True)
             (returned / name).write_text(text)
+        # What the testbed does to the files of every run before it returns them.
+        _scrub_job_files(runs / run_id / "harbor", ["bedrock-api-key-of-this-run"])
         (runs / run_id / "launch.json").write_text(json.dumps(
             {"run_id": run_id, "outcome": "succeeded", "verifier_reward": 1.0, "verifier_output": "PASS\n"}))
         return run_id
@@ -326,6 +329,28 @@ def test_the_record_names_the_version_and_the_region_of_the_calls(tmp_path, monk
     monkeypatch.setenv("AWS_REGION", "eu-west-2")
     record = json.loads((run(tmp_path, Agents(good_work()), chain=SHARED) / "chain.json").read_text())
     assert (record["chain"], record["region"], record["finished"]) == ("training-data-shared-records", "eu-west-2", True)
+
+
+def test_the_second_agent_finds_the_raw_files_as_the_first_found_them_broken_lines_included(tmp_path):
+    agents = Agents(good_work())
+    out = run(tmp_path, agents)
+    raw = {name: text for name, text in agents.found["plan"].items() if name.startswith("data/raw/")}
+    assert len(raw) == 7
+    assert any(not line.endswith("}") for line in raw["data/raw/oversight.jsonl"].splitlines())
+    assert {name: text for name, text in agents.found["clean"].items() if name.startswith("data/raw/")} == raw
+    assert check_chain(out) == []
+    (start,) = (out / "runs").glob("*/source/task/clean/environment/work/data/raw")
+    (start / "oversight.jsonl").write_text("{}\n")
+    assert any("clean" in problem and "/work/data/raw/oversight.jsonl" in problem for problem in check_chain(out))
+
+
+def test_the_record_names_a_file_in_which_the_testbed_replaced_a_line(tmp_path):
+    work = good_work()
+    work["clean"]["data/clean/letters.jsonl"] = '{"question": "One?", "answer": "Yes."}\n{"question": "Tw\n'
+    steps = json.loads((run(tmp_path, Agents(work)) / "chain.json").read_text())["steps"]
+    assert steps[1]["lines_replaced_by_the_testbed"] == {"/work/data/clean/letters.jsonl": 1}
+    assert steps[2]["lines_replaced_by_the_testbed"] == {"/work/data/clean/letters.jsonl": 1}  # handed on with the file
+    assert steps[3]["lines_replaced_by_the_testbed"] == {}
 
 
 def test_a_run_that_leaves_out_its_note_stops_the_chain_and_the_record_says_where(tmp_path):

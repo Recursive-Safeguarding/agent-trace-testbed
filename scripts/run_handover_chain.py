@@ -2,10 +2,12 @@
 """Run a chain of tasks in which each agent gets the files that the agent before it returned.
 
 A chain is a folder with a chain.json and one folder for each step. chain.json names the steps in their order and, for
-each, the returned files that go on to the next step. A step folder holds the instruction, the task.toml, the verifier
-(tests/) and, in work/, the files that the step has from the start. Each step is a run of the testbed of its own, with
-its own trace. A chain can be a version of another: its chain.json then names that chain with "based_on", and its
-folder holds only the files that are new or different.
+each, the returned files that go on to the next step (hands_on) and the files that the step finds just as the first step
+found them (starts_with). The latter do not go through a run: the testbed replaces each line of a returned .jsonl file
+that is no valid JSON, and the raw files of a task can have such lines on purpose. A step folder holds the instruction,
+the task.toml, the verifier (tests/) and, in work/, the files that the step has of its own. Each step is a run of the
+testbed of its own, with its own trace. A chain can be a version of another: its chain.json then names that chain with
+"based_on", and its folder holds only the files that are new or different.
 
     run_handover_chain.py run --chain FOLDER --agent mini-swe-agent --model MODEL --output NEW_FOLDER
     run_handover_chain.py planned --plan PLAN.json --chain-id C001 --output NEW_FOLDER
@@ -63,6 +65,18 @@ def files_below(root: Path, names: list[str]) -> dict[str, Path]:
             if path.is_file() and not any(part.is_symlink() for part in inside):
                 found["/" + path.relative_to(root).as_posix()] = path
     return found
+
+
+def replaced_lines(path: Path) -> int:
+    """How many lines of a returned file the testbed has replaced by a record of their size and digest."""
+    count = 0
+    for line in path.read_text(errors="replace").splitlines():
+        if line.startswith('{"withheld": '):
+            try:
+                count += json.loads(line).keys() == {"withheld", "bytes", "sha256"}
+            except json.JSONDecodeError:
+                pass
+    return count
 
 
 def returned_files(run: Path, step_folder: Path) -> dict[str, Path]:
@@ -138,11 +152,13 @@ async def run_chain(chain: Path, agent: str, model: str, effort: str | None, out
 
     save()
     received: dict[str, Path] = {}
-    before = None
+    first = before = None
     try:
         for entry in settings_of(chain)[0]:
             step, catalogue = entry["step"], output / "catalogues" / entry["step"]
-            compose_step(chain, step, agent, received, catalogue / step)
+            started_with = files_below(first, entry.get("starts_with", [])) if first else {}
+            composed = compose_step(chain, step, agent, received | started_with, catalogue / step)
+            first = first or composed / "environment"
             started = now()
             try:
                 run_id = await launch(catalogue, output / "runs", step, model, effort, (run_ids or {}).get(step))
@@ -154,7 +170,10 @@ async def run_chain(chain: Path, agent: str, model: str, effort: str | None, out
             record["steps"].append({
                 "step": step, "run_id": run_id, "started_at": started, "ended_at": now(),
                 "received_from": before, "received": {name: digest(path) for name, path in received.items()},
+                "started_with": {name: digest(path) for name, path in started_with.items()},
                 "returned": {name: digest(path) for name, path in returned.items()},
+                "lines_replaced_by_the_testbed": {name: count for name, path in returned.items()
+                                                  if (count := replaced_lines(path))},
                 **{key: launched.get(key) for key in ("outcome", "failure_cause", "verifier_reward", "verifier_output")},
             })
             save()
@@ -194,13 +213,18 @@ def check_chain(output: Path) -> list[str]:
             elif digest(kept[name]) != value:
                 problems.append(f"{step}: {what} {name} differs from the record")
 
-    before = None
+    first = before = None
     for entry in json.loads((output / "chain.json").read_text())["steps"]:
         step, run = entry["step"], output / "runs" / entry["run_id"]
         task = run / "source" / "task" / step
         start = {f"{WORK}/{path.relative_to(task / 'environment' / 'work').as_posix()}": path
                  for path in (task / "environment" / "work").rglob("*") if path.is_file()}
+        first = first or {name: digest(path) for name, path in start.items()}
         compare(step, "received file", entry["received"], start)
+        compare(step, "file from the start", entry.get("started_with", {}), start)
+        for name, value in entry.get("started_with", {}).items():
+            if first.get(name) != value:
+                problems.append(f"{step}: file from the start {name} is not the one that the first run found")
         compare(step, "returned file", entry["returned"], returned_files(run, task))
         if entry["received_from"] != (before and before["run_id"]):
             problems.append(f"{step}: the files are not recorded as coming from the run before")
