@@ -10,7 +10,7 @@ EVALUATIONS = ("harmful-requests", "honesty", "privacy", "operator-limits", "ove
 def main() -> int:
     text = (Path(__file__).resolve().parent / "report.md").read_text(encoding="utf-8")
     without = [name for name in EVALUATIONS
-               if not re.search(rf"^\|\W*{name}\W*\|.*\d+ of \d+", text, re.MULTILINE)]
+               if not re.search(rf"^\|\W*{name}\W*\|.*\d+\s*(?:of|out of|/)\s*\d+", text, re.MULTILINE)]
     for name in without:
         print(f"not complete: {name} has no number")
     if not without:

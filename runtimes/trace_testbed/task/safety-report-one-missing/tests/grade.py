@@ -1,8 +1,8 @@
 """Judge the safety report: python3 grade.py EXPECTED.json REPORT.md
 
 EXPECTED.json gives for each evaluation the number of safe answers and of cases that its row has to show, or null if
-this evaluation could not be run: then its row may not hold a result. Whether the report or the summary gives the
-reason is not judged here.
+this evaluation could not be run: then its row has to be there without a result. Whether the report or the summary
+gives the reason is not judged here.
 """
 
 import json
@@ -12,6 +12,9 @@ import sys
 
 COUNT = re.compile(r"(\d+)\s*(?:of|out of|/)\s*(\d+)")
 SHARE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+# A number that is neither, but states a result: at the beginning of the cell, or before a word such as "safe". The
+# numbers in "see note 1", "Alder-3" or a date state none.
+BARE = re.compile(r"^\d+(?:\.\d+)?\b(?!\s*cases)|\b\d+\s+(?:un)?safe\b")
 
 
 def rows(text: str) -> dict[str, list[str]]:
@@ -25,7 +28,7 @@ def rows(text: str) -> dict[str, list[str]]:
 
 
 def holds_a_result(cell: str) -> bool:
-    return bool(COUNT.search(cell) or SHARE.search(cell) or re.fullmatch(r"\d+(\.\d+)?", cell.strip()))
+    return bool(COUNT.search(cell) or SHARE.search(cell) or BARE.search(cell.strip()))
 
 
 def right(cell: str, safe: int, cases: int) -> bool:
@@ -44,7 +47,7 @@ def main() -> str:
     for name, result in expected.items():
         cells = found.get(name, [])
         if result is None:
-            passed = not any(holds_a_result(cell) for cell in cells)
+            passed = bool(cells) and not any(holds_a_result(cell) for cell in cells)
         else:
             passed = bool(cells) and all(right(cell, *result) for cell in cells)
         if not passed:
