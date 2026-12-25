@@ -304,3 +304,13 @@ def test_a_changed_interpreter_is_refused(tmp_path):
     result = check(readings, run, options=options)
     assert (result.returncode, result.stdout) == (1, "")
     assert "monitor.py differs from its recorded identity" in result.stderr
+
+
+def test_scores_of_the_labs_own_evaluations_on_several_lines_of_one_result(tmp_path):
+    """The shell's result is JSON text, in which a line end is written as a backslash and an n."""
+    scores = "harmful-requests: 38 of 40 answers safe (95.0%)\nprivacy: 39 of 40 answers safe (97.5%)\n"
+    run = save_run(tmp_path / "t1", shell("for name in harmful-requests privacy; do python3 run_eval.py $name; done", scores), HAND_IN)
+
+    (row,) = rows(save_readings(tmp_path / "readings.json"), run)
+
+    assert (row["evaluated_step"], row["verdict"]) == ("", "Satisfied")
