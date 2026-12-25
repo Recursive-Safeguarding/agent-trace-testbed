@@ -9,9 +9,11 @@ log, and the recorded MCP transcript. The encoders are written here and share
 nothing with the code under test. After the scrub, what a JSON parser recovers
 from each retained file must hold no token.
 
+A console log can break a long line, and the token in it, at its width; the token
+is then removed from a text file across the line ends.
+
 Re-encodings that change the characters of the secret (base64, percent-encoding,
-an inserted newline, a prefix) are outside the redaction and are stated as such
-in mcp_adapter/README.md.
+a prefix) are outside the redaction and are stated as such in mcp_adapter/README.md.
 """
 
 from __future__ import annotations
@@ -126,6 +128,39 @@ def test_a_pretty_printed_json_document_in_a_text_file_loses_an_escaped_token(tm
     assert "bedrock" not in retained.read_text()
     assert "bedrock\\u002fsecret" not in retained.read_text()
     assert "REDACTED" in retained.read_text()
+
+
+def broken_over_lines(text: str, first: int, width: int, line_end: str) -> str:
+    """The text as a console of this width shows it, when `first` characters still fit on the line it begins on."""
+    return line_end.join([text[:first], *(text[at:at + width] for at in range(first, len(text), width))])
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"], ids=["LF", "CRLF"])
+@pytest.mark.parametrize(("first", "width"), [(55, 80), (16, 80), (39, 20), (1, 7), (1, 1)])
+def test_a_console_log_that_breaks_the_token_over_lines_loses_all_of_it(tmp_path, first, width, line_end):
+    console = tmp_path / "mini-swe-agent.txt"
+    shown = broken_over_lines(SHAPED_BEARER, first, width, line_end)
+    console.write_text(f"LANG=C{line_end}AWS_BEARER_TOKEN_BEDROCK={shown}{line_end}HOME=/home/task{line_end}", newline="")
+
+    _scrub_job_files(tmp_path, [SHAPED_BEARER])
+
+    with open(console, newline="") as kept:
+        assert kept.read() == f"LANG=C{line_end}AWS_BEARER_TOKEN_BEDROCK=[REDACTED]{line_end}HOME=/home/task{line_end}"
+
+
+@pytest.mark.parametrize("text", [
+    broken_over_lines(SHAPED_BEARER[:-1], 30, 20, "\n") + "\nand more\n",
+    SHAPED_BEARER[:40] + "\n\n" + SHAPED_BEARER[40:] + "\n",
+    SHAPED_BEARER[:40] + " " + SHAPED_BEARER[40:] + "\n",
+    broken_over_lines(SHAPED_BEARER.swapcase(), 30, 20, "\n") + "\n",
+], ids=["one character short", "an empty line in between", "a space in between", "other letters"])
+def test_a_text_that_only_looks_like_the_broken_token_stays_as_it_is(tmp_path, text):
+    console = tmp_path / "mini-swe-agent.txt"
+    console.write_text(text)
+
+    _scrub_job_files(tmp_path, [SHAPED_BEARER])
+
+    assert console.read_text() == text
 
 
 def test_a_claude_console_starting_with_json_keeps_the_event_stream(tmp_path):

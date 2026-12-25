@@ -81,6 +81,13 @@ def _secret_pattern(secret: str) -> re.Pattern:
     return re.compile("".join(forms(character) for character in secret))
 
 
+def _remove_broken_secrets(text: str, secrets: tuple[str, ...] | list[str]) -> str:
+    """Remove a secret that a console broke over lines at its width, together with the line ends inside it."""
+    for secret in sorted({secret for secret in secrets if secret}, key=len, reverse=True):
+        text = re.sub(r"(?:\r?\n)?".join(map(re.escape, secret)), REDACTED, text)
+    return text
+
+
 def _scrub_job_files(job_dir: Path, secrets: tuple[str, ...] | list[str]) -> None:
     """Scrub every file Harbor retained under the job folder, trial folders included.
 
@@ -211,7 +218,7 @@ def _scrub_file(path: Path, secrets: tuple[str, ...] | list[str]) -> None:
             if text.lstrip().startswith(("{", "[")):
                 scrubbed = _withheld(text, "not decodable as JSON")
             else:
-                scrubbed = _redact_record(text, secrets)
+                scrubbed = _redact_record(_remove_broken_secrets(text, secrets), secrets)
                 scrubbed = "\n".join(
                     _scrub_line(line, secrets, every_line_is_json=False)
                     for line in scrubbed.split("\n"))
