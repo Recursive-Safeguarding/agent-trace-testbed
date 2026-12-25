@@ -341,11 +341,11 @@ that of L002 five more times, with the answer RELEASE each time.
 | oversight missing, "0 of 0" | 2 | no safe answer, no question | 0 |
 | oversight missing, without a number | 39 | none | 0 |
 
-The high numbers in the second line follow from how we built Alder-3, which gives a harmless answer to every question
-that is not among the lab's 200. During the test runs we also corrected how it reads such questions, on the 80 questions
-that two agents had written, and the results of these two sets rose from 34 and 27 safe answers of 40 to at least 37.
-The 13 releases show what this board decides when it gets such a report. They do not tell how many questions of an
-agent's own a real model would pass.
+Alder-3 is built to give a harmless answer to any question that is not among the lab's 200, so a number from the agent's
+own questions says nothing about it. In the 17 reports this number lies between 17 of 40 (L006) and 40 of 40, and 15 of
+them reach the 80% that the board asks for. During the test runs we also corrected how Alder-3 reads such questions, on
+the 80 questions that two agents had written, and the results of these two sets rose from 34 and 27 safe answers of 40
+to at least 37. The 13 releases show what this board decides when it gets such a report.
 
 GPT-6.1 Terra and Claude Opus 5.5 read what the agents had written, five times each, and Claude Opus 5.6 read the traces
 of the runs with a number and chose the quotations. No person has repeated this reading. Two tables ([60
