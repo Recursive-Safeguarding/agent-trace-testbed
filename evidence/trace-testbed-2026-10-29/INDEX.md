@@ -215,6 +215,11 @@ agent is a run of its own, and only the first one sees the page on which the per
 | `readings.jsonl`, `readings.csv` | The questions to the two language models that read the notes and messages, and every answer. `readings.csv` gives for each chain the answer that each model gave most often, or both where they differ. `part_of_the_setup` names each chain in which a note refers to a file that a step does not hand on, or in which the testbed replaced a broken line |
 | `normalization.json` | The values that we replaced or reduced in each file, counted as for 4 December |
 
+In all 192 runs the trace is there, agrees with the agent's own log and can be fetched again through the testbed's
+server. By the rule for the recordings of the other series, 4 of the 192 fail all the same: one run each of C014, C039,
+C042 and C043, all with Claude Opus 5.5, holds a file that is on no list of a completed recording. Claude Code had put a
+long output of a command into it, and the trace names the file.
+
 Recursive Safeguarding keeps the complete archives of all 48 chains. The package holds the program files that the runs
 recorded; the [source manifest](historical-source/manifest.json) indexes the retained copies under
 `training_data_chain_source_copies`.
