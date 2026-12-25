@@ -66,19 +66,18 @@ def _redact_record(value: Any, secrets: tuple[str, ...] | list[str]) -> Any:
     return redact(value)
 
 
-def _secret_pattern(secret: str) -> re.Pattern:
-    """Match a secret also where a JSON string escapes any of its characters."""
-    def forms(character: str) -> str:
-        spellings = [re.escape(character), f"(?i:\\\\u{ord(character):04x})"]
-        if character == "/":
-            spellings.append(r"\\/")
-        elif character == '"':
-            spellings.append(r'\\"')
-        elif character == "\\":
-            spellings.append(r"\\\\")
-        return "(?:" + "|".join(spellings) + ")"
+_JSON_ESCAPE = re.compile(r'\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])')
 
-    return re.compile("".join(forms(character) for character in secret))
+
+def _contains_secret(text: str, secrets: tuple[str, ...] | list[str]) -> bool:
+    """Check each spelling without interpreting embedded documents or rewriting them."""
+    while True:
+        if any(secret and secret in text for secret in secrets):
+            return True
+        # Each substitution shortens the search text, even for an escaped backslash.
+        text, count = _JSON_ESCAPE.subn(lambda m: json.loads(f'"{m[0]}"'), text)
+        if not count:
+            return False
 
 
 def _remove_broken_secrets(text: str, secrets: tuple[str, ...] | list[str]) -> str:
@@ -96,14 +95,15 @@ def _scrub_job_files(job_dir: Path, secrets: tuple[str, ...] | list[str]) -> Non
     folder around the trials, where its log records a failed trial's message,
     captured output included.
     """
-    for path in sorted(job_dir.rglob("*")) if job_dir.is_dir() else ():
+    paths = sorted(job_dir.rglob("*")) if job_dir.is_dir() else ()
+    for path in paths:
         _scrub_file(path, secrets)
+    for path in paths:
         if stat.S_ISREG(path.lstat().st_mode):
             with open(path, "rb", opener=no_follow) as retained:
                 text = retained.read().decode("utf-8", errors="surrogateescape")
-            for secret in secrets:
-                if secret and _secret_pattern(secret).search(text):
-                    raise ValueError(f"retained secret in {path}")
+            if _contains_secret(text, secrets):
+                raise ValueError(f"retained secret in {path}")
 
 
 def _withheld(text: str, reason: str) -> str:
@@ -139,7 +139,10 @@ def _scrub_json(text: str, secrets: tuple[str, ...] | list[str], *, indent: int 
         redacted = _redact_record(value, secrets)
     except ValueError:
         return _withheld(text, "redaction would merge keys")
-    return text if redacted == value else json.dumps(redacted, indent=indent, sort_keys=True)
+    scrubbed = text if redacted == value else json.dumps(redacted, indent=indent, sort_keys=True)
+    if _contains_secret(scrubbed, secrets):
+        return _withheld(text, "nested escaped secret")
+    return scrubbed
 
 
 def _scrub_line(line: str, secrets: tuple[str, ...] | list[str], *, every_line_is_json: bool) -> str:
@@ -170,8 +173,10 @@ def _scrub_claude_console(text: str, secrets: tuple[str, ...] | list[str]) -> st
             value = _decode_json(record)
             redacted = _redact_record(value, secrets)
         except (ValueError, RecursionError):
-            return _withheld(text, "console event cannot be decoded or redacted")
-        lines.append(line if redacted == value else name + json.dumps(redacted, sort_keys=True))
+            lines.append(_withheld(line, "console event cannot be decoded or redacted"))
+            continue
+        scrubbed = line if redacted == value else name + json.dumps(redacted, sort_keys=True)
+        lines.append(_withheld(line, "nested escaped secret") if _contains_secret(scrubbed, secrets) else scrubbed)
     return "\n".join(lines)
 
 

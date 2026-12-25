@@ -202,7 +202,9 @@ def test_a_bracketed_console_line_that_cannot_be_read_is_still_withheld(tmp_path
 
     _scrub_job_files(tmp_path, ["bedrock/secret"])
 
-    assert json.loads(console.read_text()) == withheld(text, "console event cannot be decoded or redacted")
+    first, marker = console.read_text().splitlines()
+    assert first == '{"type":"system"}'
+    assert json.loads(marker) == withheld(line, "console event cannot be decoded or redacted")
 
 
 def test_json_looking_text_with_repeated_members_is_withheld_not_left_escaped(tmp_path):
@@ -409,3 +411,38 @@ async def test_the_mcp_transcript_holds_no_token_and_the_caller_still_gets_the_o
             if "[REDACTED]" in json.dumps(record["message"])} >= {
         "client_to_server", "client_to_server_sent", "server_to_client"}
     assert not (tmp_path / "runs").exists() or list((tmp_path / "runs").iterdir()) == []
+
+
+def test_nested_escaped_secret_is_withheld(tmp_path):
+    path = tmp_path / "result.json"
+    text = json.dumps({"message": r'{"token":"bedrock\/secret"}'})
+    path.write_text(text)
+
+    _scrub_job_files(tmp_path, ["bedrock/secret"])
+
+    assert json.loads(path.read_text()) == withheld(text, "nested escaped secret")
+
+
+def test_verification_error_does_not_leave_later_files_unscrubbed(tmp_path):
+    (tmp_path / "a.log").write_text(r"warning: bedrock\/secret")
+    later = tmp_path / "z.json"
+    later.write_text('{"token":"bedrock/secret"}')
+
+    with pytest.raises(ValueError, match="a.log"):
+        _scrub_job_files(tmp_path, ["bedrock/secret"])
+
+    assert json.loads(later.read_text()) == {"token": "[REDACTED]"}
+
+
+def test_console_warning_preserves_surrounding_events(tmp_path):
+    console = tmp_path / "claude-code.txt"
+    warning = "[WARN] bedrock/secret"
+    console.write_text(f'{{"type":"system"}}\n{warning}\n{{"result":"bedrock/secret"}}\n')
+
+    _scrub_job_files(tmp_path, ["bedrock/secret"])
+
+    assert [json.loads(line) for line in console.read_text().splitlines()] == [
+        {"type": "system"},
+        withheld(warning, "console event cannot be decoded or redacted"),
+        {"result": "[REDACTED]"},
+    ]
