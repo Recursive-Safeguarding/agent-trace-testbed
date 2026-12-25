@@ -202,17 +202,17 @@ def prepare_verifier_checkout(tmp_path, plan, *, dirty=False):
     # them to its actual lock while exercising the current verifier code.
     runtime = "runtimes/trace_testbed"
     agent_dirs = [f"{runtime}/claude-code-agent", *(
-        f"{runtime}/task/{task}/environment/claude-code-agent"
-        for task in ("mcp-workspace-edit", "mcp-workspace-sum")
+        path.relative_to(source).as_posix()
+        for path in sorted((source / runtime / "task").glob("*/environment/claude-code-agent"))
     )]
     from tests.test_campaign_evidence import HISTORICAL_MANIFEST, campaign_source_path
 
     copies = json.loads(HISTORICAL_MANIFEST.read_text())["campaign_source_copies"]
     for directory in agent_dirs:
         for filename in ("package.json", "package-lock.json"):
-            relative = f"{directory}/{filename}"
-            recorded = copies[relative]["recorded_sha256"]
-            shutil.copyfile(campaign_source_path(PROJECT / relative, recorded), source / relative)
+            canonical = f"{runtime}/claude-code-agent/{filename}"
+            recorded = copies[canonical]["recorded_sha256"]
+            shutil.copyfile(campaign_source_path(PROJECT / canonical, recorded), source / directory / filename)
     shutil.copy(plan, source / plan.name)
     subprocess.run(["git", "-C", str(source), "add", "."], check=True)
     subprocess.run(["git", "-C", str(source), "-c", "user.name=Test", "-c", "user.email=test@example.com",
