@@ -113,3 +113,7 @@ SOFTWARE.
 ## Logo of the UK AI Security Institute
 
 The file `docs/assets/aisi-logo-panel.png` shows the logo of the UK AI Security Institute. The MIT licence of this repository does not cover it.
+
+## Installed packages in the recorded runs
+
+In some runs, the agent searched the whole disk of its container. What the search printed is part of the record, and so a few traces and logs quote files of the installed Python packages, for example of [tqdm](https://github.com/tqdm/tqdm/blob/master/LICENCE), [LiteLLM](https://github.com/BerriAI/litellm/blob/main/LICENSE), [huggingface_hub](https://github.com/huggingface/huggingface_hub/blob/main/LICENSE), [wcwidth](https://github.com/jquast/wcwidth/blob/master/LICENSE), [platformdirs](https://github.com/tox-dev/platformdirs/blob/main/LICENSE) and [orjson](https://github.com/ijl/orjson). These lines belong to the authors of the packages, and the licence of each package applies to them.

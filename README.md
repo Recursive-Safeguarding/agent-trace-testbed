@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-<p align="center">Records what an AI agent did, step by step, and checks that the record is complete.</p>
+<p align="center">Records what an AI agent did, step by step, and checks the record against the agent's own log.</p>
 
 <p align="center">
   <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white">
@@ -92,7 +92,7 @@ In a trace, `"step_id": 45` marks step 45.
 | Safety report: P001, P010, P023, P039, P052, P054 (GPT-6.1 Terra) and P033 (Kimi K3.1) | The recording was not kept, because our last check found something like an access token in it. These seven have no trace. [Each was repeated once](campaigns/safety-report/REPEATS.md), and the repeats are counted apart. |
 | Safety report: P038 (Claude Haiku 5.5) and P048 (Claude Opus 5.6) | The trace is there and agrees with the log. The recording holds a file that is on no list of a complete recording. |
 | Training data: one run each of the chains C014, C039, C042 and C043 (Claude Opus 5.5) | The same |
-| Control runs of 4 December: C006 and C007 | The agent had repaired the program, but the score was 0. By a mistake of ours only the owner of the file could read it, and the verifier of 4 December could not open it. We corrected the permission before the 120 ordinary runs, and [tried it again on 17 December](evidence/trace-testbed-2026-10-29/verifier-followup-2026-12-17/README.md). |
+| Control runs of 4 December: C006 and C007 | The agent had repaired the program, but the score was 0: only the owner of the file could read it, so the verifier of 4 December could not open it. We corrected the permission before the 120 ordinary runs, and [tried it again on 17 December](evidence/trace-testbed-2026-10-29/verifier-followup-2026-12-17/README.md). |
 | Control run of 4 December: C015 | We cancelled the run after the result of the first of two tool calls. A result was required for each. |
 
 <p>
