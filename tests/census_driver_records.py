@@ -35,6 +35,18 @@ def real_result(method: str) -> dict:
     raise LookupError(method)
 
 
+def task_listing(checkout: Path) -> dict:
+    """What a builder's server answers to list_tasks in this checkout: the form of the real response, with today's tasks."""
+    folders = sorted(path.parent for path in (checkout / "runtimes" / "trace_testbed" / "task").glob("*/task.toml"))
+    listing = {"tasks": [
+        {"task_id": folder.name, "description": (folder / "instruction.md").read_text().splitlines()[0],
+         "agent": "claude-code" if (folder / "environment" / "claude-code-agent").is_dir() else "mini-swe-agent"}
+        for folder in folders]}
+    recorded = real_result("list_tasks")["structuredContent"]
+    assert [task for task in recorded["tasks"] if task not in listing["tasks"]] == []
+    return listing
+
+
 def source_inventory(checkout: Path) -> dict:
     """tests/test_live_repeated_launches.py _source_inventory, over a checkout."""
     from mcp_adapter.source_snapshot import implementation_inventory

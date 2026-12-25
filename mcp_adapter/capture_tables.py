@@ -386,6 +386,10 @@ def _agent_entries(label, record, base, *, lock=False):
        Rx(r"(.+)/{run_id}/source/implementation/mcp_adapter/durable_agent.py"),
        "mcp_adapter/runtime.py launch_task (Mini only: run_dir/source/implementation/mcp_adapter/durable_agent.py)", agents=MINI,
        agree=PRODUCER_ROOT)
+    _c(f"{label}.agent.kwargs.config_file", "run_id", record, base + ("kwargs", "config_file"),
+       Rx(r"(.+)/{run_id}/source/implementation/mcp_adapter/[a-z_]+_frame\.yaml"),
+       "mcp_adapter/runtime.py launch_task (Mini only: the frame that the task declares, in the run's own source snapshot)", agents=MINI,
+       agree=PRODUCER_ROOT, required=False, omitted="a task that declares no frame keeps mini-swe-agent's default configuration")
     _c(f"{label}.agent.env.ANTHROPIC_DEFAULT_HAIKU_MODEL", "requested", record, base + ("env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"),
        Eq("requested"), "mcp_adapter/task_agents.py:84 claude_code_agent_config", agents=CLAUDE)
     for key in CLAUDE_SUBAGENT_MODEL_KEYS:

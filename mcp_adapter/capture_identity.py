@@ -66,7 +66,7 @@ class Names:
     environment_type: str | None   # Mini's `info.config.environment_type`
     env_keys: frozenset            # the keys that the testbed's agent configuration sets in `env` and `kwargs`
     kwargs_keys: frozenset
-    kwargs_optional: frozenset     # kwargs that only a launch with a step limit sets
+    kwargs_optional: frozenset     # kwargs that only a launch with a step limit, or of a task with a frame, sets
 
 
 def _names(agent, model: str, *, atif_model: str, answered: str | None, console_provider: str | None = None, model_type: str | None = None,
@@ -88,7 +88,8 @@ def _names(agent, model: str, *, atif_model: str, answered: str | None, console_
         version=str(config.kwargs["version"]),
         console_provider=console_provider, model_type=model_type,
         environment_type=environment_type, env_keys=frozenset(config.env or {}), kwargs_keys=kwargs,
-        kwargs_optional=frozenset(limited.kwargs) - kwargs,
+        # launch_task adds the frame's file to a Mini agent's kwargs when the task declares a frame.
+        kwargs_optional=(frozenset(limited.kwargs) | (frozenset({"config_file"}) if agent is MINI_SWE_AGENT else frozenset())) - kwargs,
     )
 
 

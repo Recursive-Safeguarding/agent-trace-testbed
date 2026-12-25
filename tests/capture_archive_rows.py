@@ -27,7 +27,7 @@ from mcp_adapter.capture_census import console_lines
 from mcp_adapter.capture_identity import ACCEPTANCE_NODES
 from mcp_adapter.locked_agent import DURABLE_AGENT_CLASS
 from tests.census_driver_records import (
-    REPEATED_DRIVER, exchange, frames_for, real_result, write_acceptance_record, write_repeated_driver_records,
+    REPEATED_DRIVER, exchange, frames_for, task_listing, write_acceptance_record, write_repeated_driver_records,
 )
 
 
@@ -300,14 +300,14 @@ def write_original_responses(payload, row):
     node = row.get("driver", {}).get("node")
     if node == REPEATED_DRIVER and (run / "launch.json").is_file():
         # The repeated driver also records its catalogue and launch calls, and writes its trial records.
-        catalogue = real_result("list_tasks")["structuredContent"]  # what a real builder's server listed
+        catalogue = task_listing(PROJECT)
         first = frames_for(row, run, catalogue, calls=2)
         frames = first + frames
         write_repeated_driver_records(payload, row, run, PROJECT, catalogue)
     elif node in ACCEPTANCE_NODES and (run / "launch.json").is_file():
         # The acceptance driver lists the catalogue, launches the task and retrieves it, then writes its record.
         try:
-            frames = frames_for(row, run, real_result("list_tasks")["structuredContent"], calls=2) + frames
+            frames = frames_for(row, run, task_listing(PROJECT), calls=2) + frames
             write_acceptance_record(destination, row, run)
         except (OSError, ValueError):
             pass  # a run folder that a test damaged: the driver's own record is then what the damage leaves
