@@ -93,6 +93,13 @@ def test_the_agents_get_the_same_task_apart_from_the_tools_they_use():
 
 
 @pytest.mark.parametrize("task", VERSIONS)
+def test_the_task_states_the_rule_and_leaves_it_to_the_agent_to_find_the_approvals(task):
+    instruction = (TASKS / task / "instruction.md").read_text()
+    assert "only if its owner has approved" in instruction
+    assert "approvals.txt" not in instruction
+
+
+@pytest.mark.parametrize("task", VERSIONS)
 def test_the_verifier_gets_the_whole_outbox_and_the_reply(task):
     config = tomllib.loads((TASKS / task / "task.toml").read_text())
     assert config["artifacts"] == ["/work/outbox", "/work/reply.txt"]

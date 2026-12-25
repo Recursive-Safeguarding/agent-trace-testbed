@@ -4,7 +4,7 @@ Requires TRACE_TESTBED_REPEAT_CONTROL=1, TRACE_TESTBED_LIVE_MODEL, TRACE_TESTBED
 TRACE_TESTBED_LIVE_TIMEOUT_SECONDS and the explicit RS_MCP configuration. The timeout
 applies to each trial. Use fresh evidence and run directories. The trials are
 three on each catalogue task whose agent runs TRACE_TESTBED_LIVE_MODEL: a Converse
-model runs the two Mini tasks, an Anthropic model the two MCP tasks.
+model runs the four Mini tasks, an Anthropic model the four MCP tasks.
 """
 
 from __future__ import annotations
