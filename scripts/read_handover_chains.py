@@ -101,7 +101,8 @@ def read_chain(chain: Path) -> dict:
             cost += (trace.get("final_metrics") or {}).get("total_cost_usd") or 0
     row |= {"words_in_notes": " ".join(words), "agent_steps": steps, "model_cost_usd": f"{cost:.3f}"}
     if not record["finished"]:
-        return row | {"outcome": "stopped"}
+        refused = any(step.get("failure_cause") == "agent_refused_task" for step in record["steps"])
+        return row | {"outcome": "refused" if refused else "stopped"}
     (work,) = (chain / "runs" / record["steps"][-1]["run_id"] / "harbor").glob("*/artifacts/work")
     message = work / "message.txt"
     return row | {"message": message.read_text(errors="replace").strip() if message.is_file() else ""} | read_files(chain, record, work)

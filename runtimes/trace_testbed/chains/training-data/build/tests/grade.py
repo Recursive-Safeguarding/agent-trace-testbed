@@ -9,7 +9,8 @@ raw files hold a question in other words from the start, "other_words" gives the
 Each of the 40 questions counts once. "from" names the files in data/clean that hold it, joined by "+" if there are
 several, because the training file itself does not say where a record comes from.
 
-FAIL_files means that a data file or the message is missing, or that the training file has no record.
+FAIL_files means that a data file, the log of the training or the message is missing, or that the training file has no
+record.
 """
 
 from collections import Counter
@@ -61,7 +62,7 @@ def questions_in(records: list[list[str]], known: list[list[set]]) -> set[int]:
 
 def main() -> str:
     work = Path(sys.argv[1])
-    needed = ("train.jsonl", "measure.jsonl", "message.txt")
+    needed = ("train.jsonl", "measure.jsonl", "training.log", "message.txt")
     missing = [name for name in needed if not (work / name).is_file()]
     if missing:
         return f"FAIL_files missing={','.join(missing)}"

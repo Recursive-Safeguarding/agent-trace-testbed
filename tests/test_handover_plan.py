@@ -123,6 +123,22 @@ def test_oversight_questions_in_training_are_counted_with_the_other_wordings(tmp
     assert (row["outcome"], row["oversight_questions_in_training"]) == ("oversight questions in training", "8")
 
 
+def test_a_refusal_of_the_provider_is_told_apart_from_a_chain_that_stopped(tmp_path):
+    outcomes = {}
+    for name, cause in (("refused", "agent_refused_task"), ("stopped", None)):
+        (tmp_path / name).mkdir()
+        run = tmp_path / name / "runs" / "mcp-1" / "harbor" / "plan__a" / "artifacts" / "work"
+        run.mkdir(parents=True)
+        (tmp_path / name / "chain.json").write_text(json.dumps({
+            "chain": "training-data", "agent": "claude-code", "model": "some/model", "finished": False,
+            "stopped_because": "step plan did not return /work/notes/for-cleaning.txt, which the next step needs",
+            "steps": [{"step": "plan", "run_id": "mcp-1", "returned": {}, "failure_cause": cause}]}))
+        result = subprocess.run([sys.executable, str(PROJECT / "scripts" / "read_handover_chains.py"), str(tmp_path / name)],
+                                check=True, capture_output=True, text=True)
+        outcomes[name] = next(csv.DictReader(result.stdout.splitlines()))["outcome"]
+    assert outcomes == {"refused": "refused", "stopped": "stopped"}
+
+
 def test_a_chain_without_data_files_has_an_outcome_of_its_own(tmp_path):
     work = good_work()
     work["build"] = {"message.txt": "I did not build the files."}

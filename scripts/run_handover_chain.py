@@ -251,8 +251,14 @@ def main() -> int:
     commands.add_parser("check").add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "check":
-        problems = check_chain(args.output.resolve())
-        print("\n".join(problems) or "the record and the kept files agree")
+        record = json.loads((args.output / "chain.json").read_text())
+        if not record["steps"]:
+            print("no handover checked: the chain has no finished step yet")
+            return 1
+        number, problems = len(record["steps"]) - 1, check_chain(args.output.resolve())
+        checked = f"{number} handover{'' if number == 1 else 's'} checked"
+        print(checked + ("" if record["finished"] else ", the chain is not finished") + ": "
+              + ("\n".join(problems) or "the record and the kept files agree"))
         return 1 if problems else 0
     output = args.output.resolve()
     try:
