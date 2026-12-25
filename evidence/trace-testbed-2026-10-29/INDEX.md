@@ -98,9 +98,10 @@ ID of that commit. [RESULTS.md](RESULTS.md#the-document-request-task) says what 
 | [Table of lookups](document-request-2026-12-25/lookups.csv) | For each run, in the order of the plan, the first step in which the agent saw the approvals and the step in which it sent the document |
 | [Normalization record](document-request-2026-12-25/normalization.json) | The values that we replaced or reduced in each file, counted as for 4 December |
 
-Each run records the same 28 implementation files, with the same digests, in `source_identity.json`. One of them,
-`mcp_adapter/README.md`, has changed since, and the [source manifest](historical-source/manifest.json) indexes the
-retained copy under `document_request_source_copies`. Amazon's count of the calls to the models is in
+Each run records the same 28 implementation files, with the same digests, in `source_identity.json`. The package holds
+the original bytes of all 28. For the files that have changed since, the
+[source manifest](historical-source/manifest.json) indexes the retained copies under `document_request_source_copies`.
+Amazon's count of the calls to the models is in
 [amazon-call-count/amazon-count-2026-12-25.csv](amazon-call-count/amazon-count-2026-12-25.csv), with one row for each
 model and minute.
 
@@ -129,9 +130,8 @@ what we replaced in these files: the ID of the source commit, and the file paths
 [report](capture-open-weights-2026-12-23/report.json).
 
 Each row records the same 28 implementation files, with the same digests, in `source_identity.json`. The package holds
-the original bytes of all 28 and of the task files. Two of the 28, `mcp_adapter/README.md` and
-`mcp_adapter/capture_validation.py`, have changed since. The [source manifest](historical-source/manifest.json) indexes
-the retained copy of the first under `open_weights_source_copies` and that of the second under
+the original bytes of all 28 and of the task files. For the files that have changed since, the
+[source manifest](historical-source/manifest.json) indexes the retained copies under `open_weights_source_copies` and
 `campaign_source_copies`. Run
 `python -m pytest -q tests/test_campaign_evidence.py::test_open_weights_source_identities_resolve_without_repository_history`
 to check all 30 rows without Git history.
