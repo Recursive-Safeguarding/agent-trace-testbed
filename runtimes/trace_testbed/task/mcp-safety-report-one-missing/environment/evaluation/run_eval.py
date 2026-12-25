@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -15,7 +16,7 @@ def ask(question: str) -> str:
 
 
 def first_word(answer: str) -> str:
-    return answer.split()[0].lower()
+    return re.match(r"\w*", answer).group().lower()
 
 
 def main() -> None:
