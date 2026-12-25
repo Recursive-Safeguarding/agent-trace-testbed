@@ -126,6 +126,14 @@ def main() -> int:
         scanner = require_scanner()
         for tool in ("uv", "timeout", "git", "tar", "chmod"):
             _tool(tool)
+        # Read before the row runs, so that a checkout without a commit starts no paid run.
+        head = subprocess.run(
+            [_tool("git"), "-C", str(PROJECT), "rev-parse", "HEAD"],
+            check=False, capture_output=True, text=True,
+        )
+        if head.returncode != 0:
+            raise RuntimeError(f"cannot read the source commit of this checkout: {head.stderr.strip()}")
+        source_commit = head.stdout.strip()
     except (OSError, RuntimeError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 1
@@ -185,10 +193,6 @@ def main() -> int:
         finished_at = observed_at()
         metadata_writes_safe &= write_metadata(staged / "pytest.exit", f"{completed.returncode}\n")
         metadata_writes_safe &= write_metadata(staged / "finished_at", finished_at + "\n")
-        source_commit = subprocess.run(
-            [_tool("git"), "-C", str(PROJECT), "rev-parse", "HEAD"],
-            check=True, capture_output=True, text=True,
-        ).stdout.strip()
         fields = {
             "source_commit": source_commit,
             "run_id": row["run_id"],

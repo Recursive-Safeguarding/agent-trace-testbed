@@ -183,6 +183,21 @@ def test_missing_dev_shm_fails_before_the_child_launches(tmp_path):
     assert not fixture.log.exists()
 
 
+def test_a_checkout_whose_commit_cannot_be_read_starts_no_run(tmp_path):
+    """The archive names its source commit, so such a checkout is refused before the paid run."""
+    fixture = build_capture_fixture(tmp_path, child_behavior="payload", git_strategy="constant")
+    (fixture.project / "fake-bin" / "git").write_text(
+        "#!/bin/sh\necho 'fatal: not a git repository' >&2\nexit 128\n")
+    (tmp_path / "fixture-output").write_text("nothing\n")
+
+    result = run_capture(fixture)
+
+    assert not fixture.log.exists(), "uv or pytest ran before the source commit was read"
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "source commit" in result.stderr
+    assert not fixture.output.exists()
+
+
 def test_bedrock_bearer_accepts_the_generator_alphabet():
     assert BEDROCK_BEARER.fullmatch("Abc123+/=-")
     assert not BEDROCK_BEARER.fullmatch("contains space")
