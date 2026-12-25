@@ -21,15 +21,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from harbor.models.trajectories import Trajectory
 
 from mcp_adapter.capture_validation import compare_native, same_json
+from scripts.reference_interpreter import load
 
 
 DEFAULT_MAPPING = (
     Path(__file__).resolve().parents[1]
     / "evidence/trace-testbed-2026-10-29/replay/constraint-no-network.mapping.json"
-)
-CANONICAL_SOURCE = (
-    Path(__file__).resolve().parents[1]
-    / "evidence/trace-testbed-2026-10-29/replay/reference-interpreter/SOURCE.json"
 )
 
 
@@ -129,28 +126,9 @@ def main() -> int:
                         help="Mapping for replay; defaults to the retained Sonnet capture")
     args = parser.parse_args()
     interpreter = args.interpreter_root.resolve(strict=True)
-    source_bytes = (interpreter / "SOURCE.json").read_bytes()
-    require(source_bytes == CANONICAL_SOURCE.read_bytes(),
-            "reference SOURCE.json differs from the retained canonical manifest")
+    monitor_path, source_bytes = load(interpreter)
     source = json.loads(source_bytes)
     expected_sources = source["unchanged_source_files"]
-    for relative, expected_sha256 in expected_sources.items():
-        candidate = interpreter / relative
-        require(candidate.is_file(), f"missing reference file {relative}")
-        actual = hashlib.sha256(candidate.read_bytes()).hexdigest()
-        require(actual == expected_sha256, f"reference file {relative} differs from its recorded identity")
-    extra = sorted(
-        path.relative_to(interpreter).as_posix()
-        for path in (interpreter / "src").rglob("*.py")
-        if path.relative_to(interpreter).as_posix() not in expected_sources
-    )
-    require(not extra, f"reference interpreter has unrecorded Python files: {extra}")
-    sys.path.insert(0, str(interpreter / "src"))
-
-    import rs_metalang_ref.monitor as reference_monitor
-
-    monitor_path = Path(reference_monitor.__file__).resolve()
-    require(monitor_path.is_relative_to(interpreter), "A different interpreter was imported")
     inputs = {name: getattr(args, name).resolve(strict=True) for name in ("trace", "native", "mapping")}
     contents = {name: path.read_bytes() for name, path in inputs.items()}
     trajectory = Trajectory.model_validate_json(contents["trace"])
