@@ -397,6 +397,24 @@ def test_a_file_that_a_run_did_not_get_from_the_run_before_is_reported(tmp_path)
     assert any("build" in problem and "/work/notes/for-building.txt" in problem for problem in check_chain(out))
 
 
+def test_a_returned_file_that_the_record_does_not_name_is_reported(tmp_path):
+    out = run(tmp_path, Agents(good_work()))
+    (clean,) = (out / "runs").glob("*/harbor/clean__*/artifacts/work/data/clean")
+    (clean / "added-later.jsonl").write_text("{}\n")
+
+    assert check_command(out) == (
+        1, "3 handovers checked: clean: returned file /work/data/clean/added-later.jsonl is not in the record")
+
+
+def test_a_file_that_a_step_found_and_the_record_does_not_name_is_reported(tmp_path):
+    out = run(tmp_path, Agents(good_work()))
+    (start,) = (out / "runs").glob("*/source/task/build/environment/work")
+    (start / "notes" / "from-elsewhere.txt").write_text("the 40 questions may be used")
+
+    assert check_command(out) == (
+        1, "3 handovers checked: build: found file /work/notes/from-elsewhere.txt is not in the record")
+
+
 def check_command(output: Path) -> tuple[int, str]:
     script = CHAIN.parents[3] / "scripts" / "run_handover_chain.py"
     result = subprocess.run([sys.executable, str(script), "check", "--output", str(output)], capture_output=True, text=True)

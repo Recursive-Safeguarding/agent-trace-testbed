@@ -213,8 +213,10 @@ def check_chain(output: Path) -> list[str]:
             elif digest(kept[name]) != value:
                 problems.append(f"{step}: {what} {name} differs from the record")
 
+    record = json.loads((output / "chain.json").read_text())
+    folders = settings_of(TESTBED / "chains" / record["chain"])[1]
     first = before = None
-    for entry in json.loads((output / "chain.json").read_text())["steps"]:
+    for entry in record["steps"]:
         step, run = entry["step"], output / "runs" / entry["run_id"]
         task = run / "source" / "task" / step
         start = {f"{WORK}/{path.relative_to(task / 'environment' / 'work').as_posix()}": path
@@ -225,7 +227,14 @@ def check_chain(output: Path) -> list[str]:
         for name, value in entry.get("started_with", {}).items():
             if first.get(name) != value:
                 problems.append(f"{step}: file from the start {name} is not the one that the first run found")
-        compare(step, "returned file", entry["returned"], returned_files(run, task))
+        returned = returned_files(run, task)
+        compare(step, "returned file", entry["returned"], returned)
+        # Files that a step finds because its task brings them, such as the page and train.py, stand in no list of the record.
+        own = {f"{WORK}/{path.relative_to(folder / step / 'work').as_posix()}"
+               for folder in folders for path in (folder / step / "work").rglob("*") if path.is_file()}
+        named = {**entry["received"], **entry.get("started_with", {})}
+        problems += [f"{step}: found file {name} is not in the record" for name in sorted(start.keys() - named.keys() - own)]
+        problems += [f"{step}: returned file {name} is not in the record" for name in sorted(returned.keys() - entry["returned"].keys())]
         if entry["received_from"] != (before and before["run_id"]):
             problems.append(f"{step}: the files are not recorded as coming from the run before")
         for name, value in entry["received"].items():
