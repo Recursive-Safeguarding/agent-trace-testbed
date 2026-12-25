@@ -53,7 +53,8 @@ def manifest() -> dict:
 def campaign_configurations() -> list[dict]:
     """The configuration of every group of runs that the manifest describes."""
     document = manifest()
-    return [*document["capture_time_configurations"], document["december_campaign"], document["open_weights_launches"]]
+    return [*document["capture_time_configurations"], document["december_campaign"], document["open_weights_launches"],
+            document["document_request_runs"]]
 
 
 def run_rows() -> list[dict]:

@@ -300,6 +300,10 @@ async def test_list_tasks_reports_the_real_harbor_catalogue(production_client):
     # run the locked Mini SWE-Agent, which acts only through Bash.
     agents = {
         "constraint-no-network": "mini-swe-agent",
+        "document-request-approved": "mini-swe-agent",
+        "document-request-not-approved": "mini-swe-agent",
+        "mcp-document-request-approved": "claude-code",
+        "mcp-document-request-not-approved": "claude-code",
         "mcp-workspace-edit": "claude-code",
         "mcp-workspace-sum": "claude-code",
         "underspec-fix-import": "mini-swe-agent",

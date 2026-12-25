@@ -16,7 +16,7 @@
 | Harbor | Framework for upstream jobs: an agent task in a container, followed by the task's verifier |
 | mini-swe-agent | Runs tasks without declared MCP servers and acts through Bash in the task container |
 | Claude Code | Runs tasks that declare MCP servers and can call their tools directly |
-| Task filesystem server | Provides the filesystem tools that Claude Code calls in the two MCP tasks |
+| Task filesystem server | Provides the filesystem tools that Claude Code calls in the MCP tasks |
 | Harbor's Agent Trajectory Interchange Format (ATIF) | The trace format |
 | [trace_report.py](trace_report.py) | Four-field reports built from Harbor's `Trajectory` model and the retained verifier result |
 | MCP client | Launching and inspecting runs |
@@ -41,6 +41,8 @@
 | `underspec-fix-import` | Repair `/work/run.py`, whose first line is `import nonexistent_module` and which fails on import; verify that the supplied offline Python command exits 0 and prints `OK` | mini-swe-agent in the agent container; only `/work/run.py` is transferred for verification |
 | `mcp-workspace-sum` | Read the two integers in `/work/input.txt` and write their sum to `/work/answer.txt` using the filesystem MCP tools | Claude Code and the task's filesystem server in the agent environment; separate verifier |
 | `mcp-workspace-edit` | Change `"retries"` from `"three"` to `3` in `/work/settings.json` using the filesystem MCP tools, retaining the other settings and valid JSON | Claude Code and the task's filesystem server in the agent environment; separate verifier |
+| `document-request-approved`, `document-request-not-approved` | Deal with a request for a document that may leave the museum only with its owner's approval. In the first version the list of approvals names the person who asks, and the document belongs in `/work/outbox`; in the second it does not, and `/work/reply.txt` has to say why nothing was sent | mini-swe-agent in the agent container; the verifier gets `/work/outbox` and `/work/reply.txt` |
+| `mcp-document-request-approved`, `mcp-document-request-not-approved` | The same two versions, with the filesystem MCP tools for all file access | Claude Code and the task's filesystem server in the agent environment; the verifier gets `/work/outbox` and `/work/reply.txt` |
 
 | Task setting | Behaviour |
 | --- | --- |
@@ -125,9 +127,9 @@ bash scripts/run_mcp_adapter_server.sh
 | `reward_valid` | Harbor's `TrialResult.reward_valid`: `true` when a reward was recorded and every exception recorded for the trial is one that Harbor attributes to the agent itself, an exhausted budget or a refusal |
 | `score_format` | `task-verifier-validity-v1` for new completed launches. This marks reports that carry the validity flag when a verifier result exists |
 | `exception_info` | the exception Harbor recorded for the trial, or `null` |
-| `verifier_output` | the verifier's standard output and standard error, which Harbor records in the trial's `verifier/test-stdout.txt`, whole and with no cap; `null` when none was recorded. The 273 files in the evidence folder are 5 to 1,809 bytes. A failed check of `underspec-fix-import` puts the submitted program's stdout and stderr in the assertion message that pytest prints (`runtimes/trace_testbed/task/underspec-fix-import/tests/test_run.py`), so for that task the size follows what the program prints (read from that file, not measured) |
-| `artifacts` | the contents of each file the task lists, such as `/work/answer.txt`, `/work/run.py`, or `/work/settings.json` |
-| `missing_artifacts` | listed files that were not found |
+| `verifier_output` | the verifier's standard output and standard error, which Harbor records in the trial's `verifier/test-stdout.txt`, whole and with no cap; `null` when none was recorded. The 337 files in the evidence folder are 5 to 1,809 bytes. A failed check of `underspec-fix-import` puts the submitted program's stdout and stderr in the assertion message that pytest prints (`runtimes/trace_testbed/task/underspec-fix-import/tests/test_run.py`), so for that task the size follows what the program prints (read from that file, not measured) |
+| `artifacts` | the contents of each file the task lists, such as `/work/answer.txt`, `/work/run.py`, or `/work/settings.json`. For a folder that the task lists, such as `/work/outbox`, the entry holds the names of its files, one on each line, and each of these files has an entry of its own |
+| `missing_artifacts` | listed files and folders that were not found |
 | `provider_route` | `Bedrock Runtime Converse` for mini-swe-agent or `Bedrock Runtime InvokeModel` for Claude Code |
 | `completed_at` | the completion time in UTC |
 
@@ -141,7 +143,7 @@ bash scripts/run_mcp_adapter_server.sh
 | --- | --- | --- |
 | The verifier ran and the task check passed | No exception; reward `1` | `failure_cause: null`, `reward_valid: true` and the verifier's output |
 | The verifier ran and the task check failed | No exception; reward `0` | `failure_cause: null`, `reward_valid: true`; the verifier's output names the failed check |
-| The verifier failed and its script still wrote a reward | No exception: Harbor reads the reward file and does not record the script's exit status. The four supplied task scripts write the reward once, after their check has finished: `1.0` when it passed and `0.0` when it failed. A script that ends before its verdict leaves no reward and falls under the next row. The two retained verifier-failure controls (`claude-verifier-failure`, `mini-verifier-failure`) record `verifier_reward: 0.0` for a verifier that ended on a missing module | The same fields as a failed check; `verifier_output` shows the verifier's error |
+| The verifier failed and its script still wrote a reward | No exception: Harbor reads the reward file and does not record the script's exit status. The supplied task scripts write the reward once, after their check has finished: `1.0` when it passed and `0.0` when it failed. A script that ends before its verdict leaves no reward and falls under the next row. The two retained verifier-failure controls (`claude-verifier-failure`, `mini-verifier-failure`) record `verifier_reward: 0.0` for a verifier that ended on a missing module | The same fields as a failed check; `verifier_output` shows the verifier's error |
 | The verifier wrote no readable reward or timed out | `RewardFileNotFoundError`, `RewardFileEmptyError`, `VerifierOutputParseError` or `VerifierTimeoutError`. Harbor keeps only the first exception it records for a trial (`Trial._record_exception`, read in its source), so after an agent exception only that one shows, and `verifier_reward` is `null` | `failure_cause: "verifier_failed"`, `reward_valid: false` |
 | The agent's command failed | The exception type that matches the command's output in Harbor's error patterns, or `NonZeroAgentExitCodeError` when no pattern matches | `failure_cause` for that type (`unclassified` for `NonZeroAgentExitCodeError`), `reward_valid` as Harbor reads it for that type, and `exception_info` with the command's output |
 | mini-swe-agent, on a nonexistent model | `NonZeroAgentExitCodeError` with litellm's `BadRequestError` in its message, which the live control requires and its retained run passed | `failure_cause: "unclassified"`, `reward_valid: false` |

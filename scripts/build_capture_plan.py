@@ -36,15 +36,29 @@ OPEN_WEIGHTS_TASKS = (
     ("constraint-no-network", "mini-swe-agent", (QWEN,)),
     ("underspec-fix-import", "mini-swe-agent", (QWEN,)),
 )
+DOCUMENT_REQUEST_TASKS = (
+    ("document-request-approved", "mini-swe-agent", (MINI, QWEN)),
+    ("document-request-not-approved", "mini-swe-agent", (MINI, QWEN)),
+    ("mcp-document-request-approved", "claude-code", (OPUS, CLAUDE)),
+    ("mcp-document-request-not-approved", "claude-code", (OPUS, CLAUDE)),
+)
 CAMPAIGNS = {
     "capture-current-models": {
+        "blocks": 15,
         "pairs": "all eight",
         "history": "The 12 November campaign used Claude Sonnet 4.6 and spent the family allocation. "
                    "This plan uses no hypothesis test.",
     },
     "capture-open-weights": {
+        "blocks": 15,
         "pairs": "both",
         "history": "These rows are separate from the 120 planned rows of capture-current-models. "
+                   "This plan uses no hypothesis test.",
+    },
+    "document-request": {
+        "blocks": 8,
+        "pairs": "all eight",
+        "history": "These rows are separate from the rows of the earlier capture plans. "
                    "This plan uses no hypothesis test.",
     },
 }
@@ -83,6 +97,8 @@ def configurations(campaign: str) -> tuple[tuple, dict]:
     """Each task with its agent and models, and each model's reasoning effort (None when it takes none)."""
     if campaign == "capture-open-weights":
         return OPEN_WEIGHTS_TASKS, {QWEN: None}
+    if campaign == "document-request":
+        return DOCUMENT_REQUEST_TASKS, {MINI: EFFORTS[MINI], QWEN: None, OPUS: EFFORTS[OPUS], CLAUDE: EFFORTS[CLAUDE]}
     return TASKS, EFFORTS
 
 
@@ -229,7 +245,7 @@ def main() -> int:
     pairs = [(task, agent, model) for task, agent, models in tasks for model in models]
     task_position = {task: index % 2 for index, (task, _, _) in enumerate(tasks)}
     model_position = {model: index for index, model in enumerate(efforts)}
-    blocks = 1 if args.test else 15
+    blocks = 1 if args.test else wording["blocks"]
     for replicate in range(blocks):
         block = pairs.copy()
         rng.shuffle(block)

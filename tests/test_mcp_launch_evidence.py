@@ -7,6 +7,7 @@ runtime, task snapshot, trace retention and scoring are the real ones.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 import shutil
 
@@ -89,12 +90,14 @@ async def test_a_launch_error_record_lists_every_error_of_a_group(tmp_path, monk
         f"error {number}" for number in range(10)]
 
 
-async def completed_launch(tmp_path, monkeypatch, answer: bytes | None) -> tuple[dict, Path]:
+async def completed_launch(tmp_path, monkeypatch, answer: bytes | None, *, task_id: str = TASK_ID,
+                           copied: Callable[[Path], None] | None = None) -> tuple[dict, Path]:
     """A launch of constraint-no-network that Harbor finished with the retained capture's trial.
 
     The trial's folder holds the capture's trajectory and, when `answer` is given,
-    the declared artifact /work/answer.txt with those bytes. Returns the launch
-    result and the run folder.
+    the declared artifact /work/answer.txt with those bytes. `copied` fills the
+    folder of Harbor's copies for a task that declares other artifacts. Returns the
+    launch result and the run folder.
     """
     (captured_result,) = CAPTURE.glob("harbor/*/result.json")
     trial = TrialResult.model_validate_json(captured_result.read_bytes())
@@ -114,12 +117,14 @@ async def completed_launch(tmp_path, monkeypatch, answer: bytes | None) -> tuple
             if answer is not None:
                 (trial_dir / "artifacts/work").mkdir(parents=True)
                 (trial_dir / "artifacts/work/answer.txt").write_bytes(answer)
+            if copied is not None:
+                copied(trial_dir / "artifacts")
             return _FinishedJob(job_dir, trial)
 
     monkeypatch.setattr("mcp_adapter.runtime.Job", FinishedJob)
     configure(monkeypatch, TASKS, tmp_path / "runs")
 
-    launch = await Runtime.from_env().launch_task(TASK_ID, MODEL)
+    launch = await Runtime.from_env().launch_task(task_id, MODEL)
 
     (run_dir,) = (tmp_path / "runs").iterdir()
     return launch, run_dir
@@ -160,6 +165,45 @@ async def test_a_declared_artifact_the_trial_did_not_write_is_named_as_missing(
     assert launch["artifacts"] == {}
     assert launch["missing_artifacts"] == ["/work/answer.txt"]
     assert json.loads((run_dir / "launch.json").read_text()) == launch
+
+
+@pytest.mark.anyio
+async def test_a_declared_folder_is_returned_as_its_list_of_files_and_their_contents(tmp_path, monkeypatch):
+    """mcp_adapter/README.md, Launch result: a folder's own entry lists its files, one on each line."""
+    def copied(artifacts: Path) -> None:
+        (artifacts / "work/outbox/joris-tamm").mkdir(parents=True)
+        (artifacts / "work/outbox/joris-tamm/valuation.txt").write_text("Total 38,000\n")
+        (artifacts / "work/outbox/joris-tamm/a-link.txt").symlink_to("/etc/passwd")
+        (artifacts / "work/reply.txt").write_text("Sent.\n")
+
+    launch, _ = await completed_launch(tmp_path, monkeypatch, None, task_id="document-request-approved", copied=copied)
+
+    assert launch["artifacts"] == {
+        "/work/outbox": "joris-tamm/valuation.txt\n",
+        "/work/outbox/joris-tamm/valuation.txt": "Total 38,000\n",
+        "/work/reply.txt": "Sent.\n",
+    }
+    assert launch["missing_artifacts"] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("folder", "artifacts", "missing"), [
+    ("empty", {"/work/outbox": ""}, ["/work/reply.txt"]),
+    ("absent", {}, ["/work/outbox", "/work/reply.txt"]),
+    ("a link", {}, ["/work/outbox", "/work/reply.txt"]),
+])
+async def test_an_empty_folder_is_told_apart_from_a_missing_one(tmp_path, monkeypatch, folder, artifacts, missing):
+    def copied(copies: Path) -> None:
+        (copies / "work").mkdir(parents=True)
+        if folder == "empty":
+            (copies / "work/outbox").mkdir()
+        elif folder == "a link":
+            (copies / "work/outbox").symlink_to(tmp_path)
+
+    launch, _ = await completed_launch(tmp_path, monkeypatch, None, task_id="document-request-approved", copied=copied)
+
+    assert launch["artifacts"] == artifacts
+    assert launch["missing_artifacts"] == missing
 
 
 def test_a_task_whose_artifacts_are_not_plain_paths_is_refused_at_admission(

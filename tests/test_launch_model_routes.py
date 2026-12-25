@@ -81,9 +81,44 @@ def test_capture_generator_balances_each_task_across_its_two_models(tmp_path, fi
             assert sum(row["kind"] == "control" for row in lane_rows) == controls // lanes
 
 
+@pytest.mark.parametrize(("options", "blocks"), [([], 8), (["--test", "--lanes", "4"], 1)], ids=["plan", "test-plan"])
+def test_the_document_request_plan_gives_each_model_both_versions_in_every_block(tmp_path, options, blocks):
+    output = tmp_path / "plan.json"
+    subprocess.run([sys.executable, "scripts/build_capture_plan.py", "--campaign", "document-request",
+                    "--output", str(output), "--apply", *options],
+                   cwd=CURRENT_PLANS.parents[1], check=True, capture_output=True)
+
+    plan = json.loads(output.read_text())
+
+    shell = ("document-request-approved", "document-request-not-approved")
+    filesystem_server = ("mcp-document-request-approved", "mcp-document-request-not-approved")
+    configurations = {
+        ("mini-swe-agent", "bedrock/converse/global.openai.gpt-6.1-terra", "medium", task) for task in shell
+    } | {
+        ("mini-swe-agent", OPEN_WEIGHTS_MODEL, None, task) for task in shell
+    } | {
+        ("claude-code", "bedrock/global.anthropic.claude-opus-5-5", "high", task) for task in filesystem_server
+    } | {
+        ("claude-code", "bedrock/global.anthropic.claude-haiku-5-5", "xhigh", task) for task in filesystem_server
+    }
+    rows = plan["rows"]
+    assert [row["block"] for row in rows] == [block for block in range(1, blocks + 1) for _ in configurations]
+    for block in range(1, blocks + 1):
+        assert {(row["agent"], row["model"], row["effort"], row["task_id"])
+                for row in rows if row["block"] == block} == configurations
+    assert {row["kind"] for row in rows} == {"planned"}
+    assert len({row["run_id"] for row in rows}) == len(rows)
+    assert Counter(row["lane"] for row in rows) == dict.fromkeys(range(1, 5), 2 * blocks)
+    assert plan["protocol"] == "campaigns/document-request/PROTOCOL.md"
+    from mcp_adapter.capture_plan import read_live_row
+    for row in rows:
+        assert read_live_row(output, row_id=row["row_id"]).rows == [row]
+
+
 @pytest.mark.parametrize("filename", [
     "capture-current-models/plan.json", "capture-current-models/test-plan.json",
     "capture-open-weights/plan.json", "capture-open-weights/test-plan.json",
+    "document-request/plan.json",
 ])
 def test_registered_plan_pairs_have_verifier_names_and_all_rows_are_admitted(filename):
     from mcp_adapter.capture_identity import NAMES
