@@ -52,7 +52,7 @@ def passes(observed):
 # --- the driver's records and the launch response name the model, the task and the agent --------------
 
 def edit_launch_response(change):
-    """The launch_task response, in the transcript and in each driver record that holds it."""
+    """The launch_task response in the driver's MCP transcript, with its text rewritten to match."""
     def edit(payload, run, checkout, row):
         def apply(structured):
             change(structured)
