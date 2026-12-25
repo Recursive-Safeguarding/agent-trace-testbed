@@ -1,6 +1,6 @@
-"""Amazon's own count of the model calls, compared with the agents' logs of all 150 ordinary runs.
+"""Amazon's own count of the model calls, compared with the agents' logs of all 214 ordinary runs.
 
-The expected numbers are the sums and the rows of Amazon's two tables.
+The expected numbers are the sums and the rows of Amazon's three tables.
 """
 
 import json
@@ -30,7 +30,7 @@ def compare(evidence):
 
 def with_changed_log(folder, run, log, change):
     """Fill a folder with links to the real evidence and a copy of one run whose log is changed."""
-    for name in ("amazon-call-count", "capture-campaign-2026-12-04", "capture-open-weights-2026-12-23"):
+    for name in ("amazon-call-count", "capture-campaign-2026-12-04", "capture-open-weights-2026-12-23", "document-request-2026-12-25"):
         (folder / name).mkdir()
         for original in (EVIDENCE / name).iterdir():
             (folder / name / original.name).symlink_to(original)
@@ -72,6 +72,9 @@ def test_the_logs_of_the_ordinary_runs_hold_every_call_that_amazon_counted():
     assert lines[start + 1:start + 3] == [f"Amazon {december_4}", f"our logs {december_4}"]
     start = lines.index("30 ordinary runs, 2026-12-23")
     assert lines[start + 1:start + 3] == [f"Amazon {december_23}", f"our logs {december_23}"]
+    december_25 = "603 2,308,924 114,304 3,650,581 166,764"
+    start = lines.index("64 ordinary runs, 2026-12-25")
+    assert lines[start + 1:start + 4] == [f"Amazon {december_25}", f"our logs {december_25}", "58 of 58 steps are equal"]
 
 
 @pytest.mark.parametrize(

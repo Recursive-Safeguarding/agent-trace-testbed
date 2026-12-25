@@ -2,9 +2,9 @@
 
 Run python scripts/compare_amazon_count.py from the repository root. Amazon ran the models and
 counted every call that it accepted, and neither the agent nor the testbed took part in this
-count. Its two tables in evidence/trace-testbed-2026-10-29/amazon-call-count/ have one row for
+count. Its three tables in evidence/trace-testbed-2026-10-29/amazon-call-count/ have one row for
 each model and each block of time, which is five minutes on 4 December 2026 and one minute on
-23 December.
+23 and 25 December.
 """
 
 import csv
@@ -15,7 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 EVIDENCE = Path(__file__).resolve().parents[1] / "evidence/trace-testbed-2026-10-29"
-SERIES = {"2026-12-04": "capture-campaign-2026-12-04", "2026-12-23": "capture-open-weights-2026-12-23"}
+SERIES = {"2026-12-04": "capture-campaign-2026-12-04", "2026-12-23": "capture-open-weights-2026-12-23",
+          "2026-12-25": "document-request-2026-12-25"}
 COLUMNS = ("calls", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
 
 
