@@ -17,6 +17,8 @@ But the trace is made from the log, and hence a tool call that the scaffold neve
 
 For the 84 runs of [section 1](../README.md#two-examples) with Qwen3 Coder Next (20 in the first example and 64 in the second), Amazon also kept a [full copy of every model call](../evidence/trace-testbed-2026-10-29/INDEX.md#amazons-copy-of-the-model-calls), on 25 December. This copy, to which the agent does not have access, contains the tool calls requested by the model and the results given to it. We compared the tool calls and results of each trace with those of the copy, for every tool call accepted by the scaffold. We found that all 84 traces match the copy on both tool calls and results, in the same order. However, we could not compare the last result of each run, since it is not in the copy: no later model call repeats it.
 
+At all 2,665 agent steps the text in the trace agrees character for character with the model's answer in Amazon's copy, including the 42,795 words in the 1,253 steps where the model wrote more than blanks.
+
 ## What the comparisons leave open, and how to repeat them
 
 The two previous comparisons (with the log and with Amazon's copy), each dealing with the tool calls and their results, leave open the question of whether a tool did what its result says. If an agent were to alter a tool so that it returns something false, then the log, the trace and the copy would all contain this false result.

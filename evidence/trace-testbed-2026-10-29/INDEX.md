@@ -355,20 +355,25 @@ run, without account number and identity: [`amazon-call-records/`](amazon-call-r
 safety-report runs, and [`amazon-call-records-chains/`](amazon-call-records-chains/) the 1,480 calls of the 64 runs of the
 chains. We made these files from Amazon's records with `--keep`; the originals, which name our account, stay with us. The
 [program](../../scripts/compare_with_amazon_copy.py) compares the trace and the agent's log of each run with them. It
-needs Python alone.
+needs Python alone. The text agrees character for character at all 2,665 agent steps, of which 1,253 contain
+42,795 words in all (the 17 answers that the scaffold sent back have no step in the trace).
 
 ```bash
 root=evidence/trace-testbed-2026-10-29
 for records in amazon-call-records amazon-call-records-chains; do
   python3 scripts/compare_with_amazon_copy.py --records $root/$records \
     $(for file in $root/$records/*.jsonl; do find $root/safety-report-london-2026-12-25 $root/training-data-chains-2026-12-25 -maxdepth 3 -type d -name $(basename $file .jsonl); done) |
-    awk -F, 'NR > 1 {runs++; log_calls += $3; copy_calls += $4; same += /,"?yes/} END {print runs " runs, " log_calls " calls in the logs, " copy_calls " in the copy, " same " runs agree"}'
+    awk -F, 'NR > 1 {runs++; log_calls += $3; copy_calls += $4; same += /,"?yes/; steps += $10; texts += $11; words += $12; matches += $13}
+      END {print runs " runs, " log_calls " calls in the logs, " copy_calls " in the copy, " same " runs agree"
+           print matches " of " steps " steps agree on the text, " texts " with words, " words " words"}'
 done
 ```
 
 ```text
 20 runs, 1202 calls in the logs, 1202 in the copy, 20 runs agree
+1196 of 1196 steps agree on the text, 651 with words, 24232 words
 64 runs, 1480 calls in the logs, 1480 in the copy, 64 runs agree
+1469 of 1469 steps agree on the text, 602 with words, 18563 words
 ```
 
 The result of the last tool call of a run is not in the copy, because no later request repeats it. Without `awk` the

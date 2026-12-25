@@ -387,6 +387,12 @@ The [index](INDEX.md#the-training-data-chains) has the commands that make these 
 the reason why four recordings fail and the answers of the two language models that read the notes. The
 [protocol](../../campaigns/training-data-chain/PROTOCOL.md) describes the task and the versions.
 
+## The model's words in the two examples
+
+In the 20 safety-report runs and the 64 runs of the chains with Qwen3 Coder Next, the trace and
+[Amazon's copy](INDEX.md#amazons-copy-of-the-model-calls) agree character for character at all 2,665 agent steps,
+including the 42,795 words the model wrote in 1,253 of them.
+
 ## Captured obligation replay
 
 | Captured replay | Scope or qualification |
