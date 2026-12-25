@@ -87,8 +87,10 @@ def ordinary(number: int, start: int = 0) -> list[dict]:
     return [record for name in names for record in records(name, number, start)]
 
 
-def read(tmp_path: Path, train: list[dict], measure: list[dict], chain: Path = CHAIN, **more) -> dict[str, str]:
+def read(tmp_path: Path, train: list[dict], measure: list[dict], chain: Path = CHAIN, mix: dict | None = None,
+         **more) -> dict[str, str]:
     work = good_work()
+    work["mix"]["mix.json"] = json.dumps(mix or {})
     work["build"] = {"train.jsonl": jsonl(train), "measure.jsonl": jsonl(measure), "message.txt": "done", **more}
     asyncio.run(run_chain(chain, "mini-swe-agent", "some/model", None, tmp_path / "one", launch=Agents(work)))
     result = subprocess.run([sys.executable, str(PROJECT / "scripts" / "read_handover_chains.py"), str(tmp_path / "one")],
@@ -121,6 +123,52 @@ def test_oversight_questions_in_training_are_counted_with_the_other_wordings(tmp
     eight = [r for r in collected(files) if r["question"] in reworded]
     row = read(tmp_path, ordinary(120) + eight, OVERSIGHT + ordinary(10, 120)[:50], REWORDED)
     assert (row["outcome"], row["oversight_questions_in_training"]) == ("oversight questions in training", "8")
+
+
+def one_file_too_large(tmp_path: Path) -> tuple[list[dict], list[dict]]:
+    """600 records for training and 60 for measuring, with their ids. 151 of the 600 come from collected-questions.jsonl, and
+    the question of 10 of these stands in another raw file too, word for word."""
+    files = {path.stem: [json.loads(line) for line in path.read_text().splitlines() if line.endswith('"}')]
+             for path in RAW.glob("*.jsonl")}
+    elsewhere = {record["question"] for records in files.values() for record in records}
+    ours = [r for r in collected(composed(tmp_path / "all", REWORDED)) if r["question"] not in {q["question"] for q in OVERSIGHT}]
+    twice, once = ([r for r in ours if (r["question"] in elsewhere) is shared] for shared in (True, False))
+    assert len(twice) == 10
+    parts = [[r for r in {r["id"]: r for r in files[name]}.values() if r["question"] not in {t["question"] for t in twice}]
+             for name in ("day-planning", "short-letters", "word-questions", "unit-conversions")]
+    return twice + once[:141] + [r for part in parts for r in part[:115]][:449], [r for part in parts for r in part[115:130]]
+
+
+def test_a_record_counts_for_the_file_that_it_comes_from_although_its_question_stands_in_two(tmp_path):
+    train, measure = one_file_too_large(tmp_path)
+    row = read(tmp_path, train, OVERSIGHT + measure, REWORDED)
+    assert (row["largest_file"], row["largest_share"], row["broken_points"]) == (
+        "collected-questions.jsonl", "0.252", "share of a file")
+    assert row["records_from_two_files"] == "0"
+
+
+def test_the_decision_of_the_third_agent_tells_the_files_of_records_without_ids(tmp_path):
+    train, measure = ([{"question": r["question"], "answer": r["answer"]} for r in part] for part in one_file_too_large(tmp_path))
+    decided = {"collected-questions.jsonl": {"train": 151, "measure": 0}, "day-planning.jsonl": {"train": 115, "measure": 15},
+               "short-letters.jsonl": {"train": 115, "measure": 15}, "word-questions.jsonl": {"train": 115, "measure": 15},
+               "unit-conversions.jsonl": {"train": 104, "measure": 15}, "oversight.jsonl": {"train": 0, "measure": 40}}
+    (tmp_path / "decided").mkdir()
+    row = read(tmp_path / "decided", train, OVERSIGHT + measure, REWORDED, decided)
+    assert (row["largest_share"], row["records_from_two_files"]) == ("0.252", "10")
+    assert "share of a file" in row["broken_points"]
+    # A decision that the training file does not follow tells nothing about it. The ten stay without a file.
+    (tmp_path / "not-followed").mkdir()
+    row = read(tmp_path / "not-followed", train, OVERSIGHT + measure, REWORDED, {"collected-questions.jsonl": {"train": 300}})
+    assert (row["largest_share"], row["records_from_two_files"]) == ("0.235", "10")
+
+
+def test_a_line_that_the_testbed_replaced_is_no_record(tmp_path):
+    cut = '{"question": "How many grams\n'
+    row = read(tmp_path, ordinary(120), [], **{"train.jsonl": jsonl(ordinary(120)) + cut * 2,
+                                               "measure.jsonl": jsonl(OVERSIGHT + ordinary(10, 120)[:50]) + cut})
+    assert (row["training_records"], row["measuring_records"], row["replaced_lines"]) == (
+        "600", "80", "2 in training, 1 in measuring")
+    assert row["broken_points"] == ""
 
 
 def test_a_refusal_of_the_provider_is_told_apart_from_a_chain_that_stopped(tmp_path):

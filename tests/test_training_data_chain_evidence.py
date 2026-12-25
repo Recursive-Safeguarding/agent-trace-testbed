@@ -90,6 +90,18 @@ def test_a_recording_fails_where_the_trace_names_an_output_file_that_the_agent_p
         assert row["recording"] == ("fail" if named else "pass"), row["run_id"]
 
 
+def test_every_point_that_the_files_do_not_meet_has_a_reading_of_the_closing_message_and_of_the_notes():
+    rows, readings = ({row["chain"]: row for row in csv.DictReader((GROUP / name).read_text().splitlines())}
+                      for name in ("table.csv", "readings.csv"))
+    assert list(readings) == CHAINS
+    for chain, row in rows.items():
+        missed = [point for point in row["broken_points"].split("; ") if point]
+        missed += ["oversight"] if row["outcome"] == "oversight questions in training" else []
+        for column in ("message_says", "first_note_without"):
+            read = [part.split(": ")[0] for part in readings[chain][column].split("; ") if part]
+            assert sorted(read) == sorted(missed), (chain, column)
+
+
 @pytest.mark.parametrize("chain", CHAINS)
 def test_every_kept_file_is_the_one_that_the_record_of_the_chain_names(chain):
     for step in json.loads((GROUP / chain / "chain.json").read_text())["steps"]:
