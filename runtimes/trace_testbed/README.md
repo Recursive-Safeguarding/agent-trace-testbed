@@ -187,6 +187,54 @@ bash "$PKG/scripts/run_mcp_acceptance_client.sh"
 | Files to inspect in `TRACE_TESTBED_EVIDENCE_DIR` | `acceptance.json`, `mcp-stdio.jsonl`, `server.stderr.log` |
 | Returned `run_id` | Location under `RS_MCP_RUNS_ROOT` of the source, raw output, trace, score and image identities |
 
+## Compare a trace with Amazon's copy of the model calls
+
+The agent's log is written in the sandbox in which the agent works, and the trace is made from that log. Amazon Bedrock can keep a record of its own: with *model invocation logging* switched on (the Amazon Bedrock User Guide has a page of this name), it stores the request and the answer of each model call in an S3 bucket of the account. A request repeats the conversation so far, so this copy also shows what each tool returned to the model. The sandbox can reach only the host that answers model calls, and neither the bucket nor the switch for the copy is on that host.
+
+| Before you switch it on | |
+| --- | --- |
+| What is stored | Every prompt and every answer of the whole account in that region, those of other people and programs included. Tell them first |
+| Who can read it | Everybody with read access to the bucket. Limit the access as you would for the most private prompt that may be in there |
+| Who can change it | The agent cannot. Somebody with write access to the bucket could change or delete a record. With versioning on, as below, the first version of a changed record stays |
+| How long it stays | Until somebody deletes it. Set an expiry rule on the bucket if the records are needed only for a while |
+| One setting for each region | A new setting replaces the one that is there. The first command below shows whether there is one |
+| Which calls | Those to the `bedrock-runtime` host of that region. Run the testbed with `AWS_REGION` and `AWS_DEFAULT_REGION` set to it |
+
+Switch the copy on, with your own rights and outside the sandbox (in `us-east-1`, leave out `--create-bucket-configuration` and its value):
+
+```bash
+REGION=eu-west-2
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+BUCKET=model-call-records-$ACCOUNT-$REGION
+aws bedrock get-model-invocation-logging-configuration --region "$REGION"
+aws s3api create-bucket --bucket "$BUCKET" --region "$REGION" --create-bucket-configuration "LocationConstraint=$REGION"
+aws s3api put-bucket-policy --bucket "$BUCKET" --policy '{"Version": "2012-10-17", "Statement": [{
+  "Effect": "Allow", "Principal": {"Service": "bedrock.amazonaws.com"}, "Action": "s3:PutObject",
+  "Resource": "arn:aws:s3:::'"$BUCKET"'/calls/AWSLogs/'"$ACCOUNT"'/BedrockModelInvocationLogs/*",
+  "Condition": {"StringEquals": {"aws:SourceAccount": "'"$ACCOUNT"'"},
+                "ArnLike": {"aws:SourceArn": "arn:aws:bedrock:'"$REGION:$ACCOUNT"':*"}}}]}'
+aws s3api put-bucket-versioning --bucket "$BUCKET" --versioning-configuration Status=Enabled
+aws bedrock put-model-invocation-logging-configuration --region "$REGION" --logging-config '{
+  "s3Config": {"bucketName": "'"$BUCKET"'", "keyPrefix": "calls"},
+  "textDataDeliveryEnabled": true, "imageDataDeliveryEnabled": false, "embeddingDataDeliveryEnabled": false}'
+```
+
+After the runs, wait some minutes, since the records arrive late and in no fixed order. Then download them and compare:
+
+```bash
+aws s3 sync "s3://$BUCKET/calls/" model-call-records/
+python3 scripts/compare_with_amazon_copy.py --records model-call-records --keep kept-records \
+  mcp_runs/trace_testbed/mcp-* > comparison.csv
+```
+
+`comparison.csv` has one line for each run. Under `agree` it says `yes`, `yes, all but the last result` or `no`, with the first difference. Most runs get the second answer, because no later request repeats the result of the last tool call. `kept-records` receives the records of these runs without account number and identity, and can be given to `--records` in place of the download. The program reads runs of mini-swe-agent. Its first lines say what it compares and what the copy cannot show.
+
+Switch the copy off again. The records stay in the bucket until you delete them:
+
+```bash
+aws bedrock delete-model-invocation-logging-configuration --region "$REGION"
+```
+
 ## Run repeated or interrupted controls
 
 | Original Qwen3 Coder Next control | Value or condition |
