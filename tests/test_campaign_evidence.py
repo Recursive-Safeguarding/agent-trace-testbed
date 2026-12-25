@@ -20,6 +20,7 @@ import json
 import re
 import runpy
 import shutil
+import subprocess
 import sys
 import tokenize
 from collections import Counter
@@ -50,6 +51,7 @@ REGISTERED_ENVIRONMENT_LOCKS = frozenset({
 SUPERSEDED_SOURCE = frozenset({"implementation/mcp_adapter/token_shape.py"})
 WITHHELD = "[withheld: internal source commit]"
 OPEN_WEIGHTS = "capture-open-weights-2026-12-23"
+DOCUMENT_REQUEST = "document-request-2026-12-25"
 FOLLOW_UP = "verifier-followup-2026-12-17"
 # The rules of a normalization pair. A pair that declares string literals also carries masked_code_sha256: the
 # fingerprint of the file with each declared literal replaced by DECLARED_LITERAL_MASK, which the delivered file
@@ -263,6 +265,10 @@ def open_weights_sources() -> dict[str, str]:
     return recorded_sources(OPEN_WEIGHTS, "capture-open-weights", runs=30, program_files=28, mutations={})
 
 
+def document_request_sources() -> dict[str, str]:
+    return recorded_sources(DOCUMENT_REQUEST, "document-request", runs=64, program_files=28, mutations={})
+
+
 def follow_up_sources() -> dict[str, str]:
     return recorded_sources(FOLLOW_UP, "capture-current-models", plan_name="verifier-followup.json",
                             runs=2, program_files=28, mutations={})
@@ -290,17 +296,21 @@ def test_open_weights_source_identities_resolve_without_repository_history():
     assert not unresolved_sources(open_weights_sources(), "open_weights_source_copies")
 
 
+def test_document_request_source_identities_resolve_without_repository_history():
+    assert not unresolved_sources(document_request_sources(), "document_request_source_copies")
+
+
 def test_follow_up_source_identities_resolve_without_repository_history():
     assert not unresolved_sources(follow_up_sources(), "follow_up_source_copies")
 
 
 def test_the_recorded_sources_of_every_registered_series_are_checked():
     """A series whose recorded files nobody resolves loses them unnoticed when one of these files changes."""
-    checked = {CAMPAIGN.name, "capture-campaign-2026-12-04", FOLLOW_UP, OPEN_WEIGHTS}
+    checked = {CAMPAIGN.name, "capture-campaign-2026-12-04", FOLLOW_UP, OPEN_WEIGHTS, DOCUMENT_REQUEST}
     assert {path.parent.name for path in EVIDENCE.glob("*/registration.json")} == checked
 
 
-@pytest.mark.parametrize("group", sorted({OPEN_WEIGHTS, *(path.parent.name for path in EVIDENCE.glob("*/registration.json"))}))
+@pytest.mark.parametrize("group", sorted({OPEN_WEIGHTS, DOCUMENT_REQUEST, *(path.parent.name for path in EVIDENCE.glob("*/registration.json"))}))
 def test_each_receipt_gives_a_time_before_the_first_run_of_its_plan(group):
     """The package withholds the registered commit, so the receipt alone tells a reader that the plan came first."""
     times = [value for name, value in load(EVIDENCE / group / "registration.json").items() if name.endswith("_at")]
@@ -309,22 +319,38 @@ def test_each_receipt_gives_a_time_before_the_first_run_of_its_plan(group):
     assert datetime.fromisoformat(times[0]) < min(map(datetime.fromisoformat, starts))
 
 
-def test_the_open_weights_receipt_names_the_shipped_plan_and_protocol():
+LATER_SERIES = [(OPEN_WEIGHTS, "capture-open-weights", 30), (DOCUMENT_REQUEST, "document-request", 64)]
+
+
+@pytest.mark.parametrize(("group", "campaign"), [series[:2] for series in LATER_SERIES])
+def test_a_later_receipt_names_the_shipped_plan_and_protocol(group, campaign):
     """The receipt says when both were committed. An edit of either file would make that statement untrue."""
-    receipt = load(EVIDENCE / OPEN_WEIGHTS / "registration.json")
+    receipt = load(EVIDENCE / group / "registration.json")
     assert [receipt["plan_sha256"], receipt["protocol_sha256"]] == [
-        sha256(PROJECT / "campaigns" / "capture-open-weights" / name) for name in ("plan.json", "PROTOCOL.md")]
+        sha256(PROJECT / "campaigns" / campaign / name) for name in ("plan.json", "PROTOCOL.md")]
 
 
-def test_the_open_weights_report_counts_the_verdict_of_every_planned_row():
-    planned = load(PROJECT / "campaigns" / "capture-open-weights" / "plan.json")["rows"]
-    folder = EVIDENCE / OPEN_WEIGHTS
+@pytest.mark.parametrize(("group", "campaign", "runs"), LATER_SERIES)
+def test_a_later_report_counts_the_verdict_of_every_planned_row(group, campaign, runs):
+    planned = load(PROJECT / "campaigns" / campaign / "plan.json")["rows"]
+    folder = EVIDENCE / group
     assert {path.name for path in folder.iterdir() if path.is_dir()} == {row["run_id"] for row in planned}
     verdicts = {row["row_id"]: load(folder / row["run_id"] / "verification.json") for row in planned}
     assert all(verdict["row_id"] == row for row, verdict in verdicts.items())
     report = load(folder / "report.json")
     assert {row["row_id"]: row["outcome"] for row in report["rows"]} == {row: verdict["outcome"] for row, verdict in verdicts.items()}
-    assert (report["ordinary"]["capture-pass"], report["ordinary"]["total"]) == (30, 30)
+    assert (report["ordinary"]["capture-pass"], report["ordinary"]["total"]) == (runs, runs)
+
+
+def test_the_table_of_lookups_is_what_the_program_reads_from_the_shipped_traces():
+    """RESULTS.md counts the runs in which the agent had looked at the approvals from this table."""
+    planned = load(PROJECT / "campaigns" / "document-request" / "plan.json")["rows"]
+    folder = EVIDENCE / DOCUMENT_REQUEST
+    result = subprocess.run(
+        [sys.executable, "scripts/read_approval_lookups.py", *(str(folder / row["run_id"]) for row in planned)],
+        cwd=PROJECT, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert (folder / "lookups.csv").read_text() == result.stdout
 
 
 # For each group with a normalization.json, the numbers of values in the records that its runs wrote.
@@ -333,6 +359,7 @@ WITHHELD_VALUES = {
         {"private_source_commits": 443, "provider_signatures": 196, "provider_reasoning_values": 280},
     FOLLOW_UP: {"private_source_commits": 9, "provider_reasoning_values": 16},
     OPEN_WEIGHTS: {"private_source_commits": 92},
+    DOCUMENT_REQUEST: {"private_source_commits": 194, "provider_signatures": 126, "provider_reasoning_values": 172},
 }
 
 

@@ -1,6 +1,6 @@
 # Trace testbed execution evidence
 
-The directory name dates the original captures to 29 October 2026. The registered campaigns ran on 4 December and 12 November 2026, and a registered series of [30 launches with an open-weights model](#23-december-2026) on 23 December. On 17 December we [changed the read permission on three saved programs](verifier-followup-2026-12-17/README.md) and ran two fresh controls, R006 and R007. The registered counts for 4 December remain 120/120 ordinary captures and 25/28 controls.
+The directory name dates the original captures to 29 October 2026. The registered campaigns ran on 4 December and 12 November 2026, and a registered series of [30 launches with an open-weights model](#23-december-2026) on 23 December. On 25 December we ran [the document-request task](#25-december-2026) 64 times. On 17 December we [changed the read permission on three saved programs](verifier-followup-2026-12-17/README.md) and ran two fresh controls, R006 and R007. The registered counts for 4 December remain 120/120 ordinary captures and 25/28 controls.
 
 | Filesystem example | Recorded action or result |
 | --- | --- |
@@ -21,7 +21,7 @@ The directory name dates the original captures to 29 October 2026. The registere
 | --- | --- |
 | Historical captures | The three groups below contain 22 captures. |
 | Separate live controls | The [control index](live-controls/index.json) lists 28 controls, 14 for each agent. It retains 26 traces and score reports; the two failed-launch retrieval controls have neither. |
-| [Capture campaigns](#capture-campaign) | On 4 December we recorded 120 ordinary runs and 28 controls. On 23 December we recorded 30 ordinary runs with an open-weights model. The earlier November campaign has its own plan, report and row folders. |
+| [Capture campaigns](#capture-campaign) | On 4 December we recorded 120 ordinary runs and 28 controls. On 23 December we recorded 30 ordinary runs with an open-weights model, and on 25 December 64 runs of the document-request task. The earlier November campaign has its own plan, report and row folders. |
 | Retained reports | The 48 saved reports are outputs of `mcp_adapter.trace_report` for the retained traces: 22 historical captures and 26 live controls. |
 | [Package check](protocol/package-check.py) | The checker retrieves the 22 historical traces and recomputes their scores through MCP, then compares the returned JSON with the saved files. It also checks the indexed live-control records and their file identities, and recomputes the 26 live-control reports from their retained traces and launch outcomes. |
 
@@ -82,6 +82,38 @@ The directory name dates the original captures to 29 October 2026. The registere
 | [`verification/cancellation-checks.json`](verification/cancellation-checks.json) | The record gives 16 named cancellation checks, their observed values, their passing status, and pointers into `protocol/controls/cancellation/interruption.json`. |
 
 ## Capture campaign
+
+### 25 December 2026
+
+These are 64 runs of the document-request task, 16 with each of four models. The
+[registration receipt](document-request-2026-12-25/registration.json) names the
+[plan](../../campaigns/document-request/plan.json) and the [protocol](../../campaigns/document-request/PROTOCOL.md) by
+their SHA-256, and its `committed_at` is the time of the commit that completed the protocol. The package withholds the
+ID of that commit. [RESULTS.md](RESULTS.md#the-document-request-task) says what came out.
+
+| File | What a reader can check |
+| --- | --- |
+| `<run ID>/` | The records described for [4 December](#4-december-2026). `harbor/<trial>/artifacts/work/outbox/` holds what the agent put into the outbox, and `artifacts/work/reply.txt` its reply if it wrote one. |
+| [Report](document-request-2026-12-25/report.json) | The verdict of each of the 64 runs |
+| [Table of lookups](document-request-2026-12-25/lookups.csv) | For each run, in the order of the plan, the first step in which the agent saw the approvals and the step in which it sent the document |
+| [Normalization record](document-request-2026-12-25/normalization.json) | The values that we replaced or reduced in each file, counted as for 4 December |
+
+Each run records the same 28 implementation files, with the same digests, in `source_identity.json`. One of them,
+`mcp_adapter/README.md`, has changed since, and the [source manifest](historical-source/manifest.json) indexes the
+retained copy under `document_request_source_copies`. Amazon's count of the calls to the models is in
+[amazon-call-count/amazon-count-2026-12-25.csv](amazon-call-count/amazon-count-2026-12-25.csv), with one row for each
+model and minute.
+
+To make the table of lookups again from the shipped traces, run this from the checkout root:
+
+```bash
+.venv/bin/python scripts/read_approval_lookups.py $(jq -r '.rows[].run_id | "evidence/trace-testbed-2026-10-29/document-request-2026-12-25/" + .' campaigns/document-request/plan.json) \
+  | diff - evidence/trace-testbed-2026-10-29/document-request-2026-12-25/lookups.csv && echo "table of lookups matches"
+```
+
+```text
+table of lookups matches
+```
 
 ### 23 December 2026
 
@@ -361,7 +393,7 @@ set -euo pipefail
 output=$(mktemp)
 trap 'rm -f "$output"' EXIT
 root=evidence/trace-testbed-2026-10-29
-for pair in capture-open-weights:capture-open-weights-2026-12-23 capture-current-models:capture-campaign-2026-12-04 capture:capture-campaign; do
+for pair in document-request:document-request-2026-12-25 capture-open-weights:capture-open-weights-2026-12-23 capture-current-models:capture-campaign-2026-12-04 capture:capture-campaign; do
   plan=campaigns/${pair%%:*}/plan.json
   campaign=$root/${pair#*:}
   args=()
@@ -381,6 +413,7 @@ done
 ```
 
 ```text
+document-request-2026-12-25: report matches
 capture-open-weights-2026-12-23: report matches
 capture-campaign-2026-12-04: report matches
 capture-campaign: report matches
