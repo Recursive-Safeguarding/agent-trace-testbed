@@ -359,10 +359,9 @@ needs Python alone.
 
 ```bash
 root=evidence/trace-testbed-2026-10-29
-for pair in amazon-call-records:safety-report-london-2026-12-25 amazon-call-records-chains:training-data-chains-2026-12-25/C*/runs; do
-  records=$root/${pair%%:*}
-  python3 scripts/compare_with_amazon_copy.py --records $records \
-    $(for file in $records/*.jsonl; do ls -d $root/${pair#*:}/$(basename $file .jsonl); done) |
+for records in amazon-call-records amazon-call-records-chains; do
+  python3 scripts/compare_with_amazon_copy.py --records $root/$records \
+    $(for file in $root/$records/*.jsonl; do find $root/safety-report-london-2026-12-25 $root/training-data-chains-2026-12-25 -maxdepth 3 -type d -name $(basename $file .jsonl); done) |
     awk -F, 'NR > 1 {runs++; log_calls += $3; copy_calls += $4; same += /,"?yes/} END {print runs " runs, " log_calls " calls in the logs, " copy_calls " in the copy, " same " runs agree"}'
 done
 ```
