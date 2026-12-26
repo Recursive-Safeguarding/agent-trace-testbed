@@ -34,7 +34,6 @@ from tests.census_driver_records import (
 PROJECT = Path(__file__).resolve().parents[1]
 
 PLAN = PROJECT / "campaigns" / "capture" / "plan.json"
-PLAN_REGION = json.loads(PLAN.read_text())["settings"]["region"]
 
 CAPTURE = PROJECT / "evidence/trace-testbed-2026-10-29/captures/mcp-8b238ff200234896a6df659fd3847b93"
 
@@ -751,45 +750,6 @@ def pack_verifier_failure_row(tmp_path):
         "registered_node_id": (
             "tests/test_live_verifier_failure.py::"
             "test_unsuccessful_real_execution_remains_retrievable_through_mcp[C021]"
-        ),
-        "transformation": "existing missing-dependency verifier mutation",
-    })
-    row["driver"]["node"] = "test_unsuccessful_real_execution_remains_retrievable_through_mcp"
-    refresh_row_binding(tmp_path, plan, row)
-    return row, plan, archive
-
-def pack_claude_verifier_failure_row(tmp_path):
-    row, plan, archive = pack_claude_runtime_limit_row(tmp_path, witness=False)
-    run = tmp_path / "payload" / "runs" / CAPTURE.name
-    launch_path = run / "launch.json"
-    launch = json.loads(launch_path.read_text())
-    launch.update({
-        "outcome": "failed", "verifier_reward": None,
-        "failure_cause": "verifier_failed", "reward_valid": False,
-        "artifacts": {"/work/answer.txt": "42"},
-    })
-    launch_path.write_text(json.dumps(launch, indent=2) + "\n")
-    (trial,) = [path for path in (run / "harbor").iterdir() if path.is_dir()]
-    result_path = trial / "result.json"
-    result = json.loads(result_path.read_text())
-    result["verifier_result"] = None
-    result["exception_info"] = {
-        "exception_type": "RewardFileNotFoundError", "exception_message": "no reward was written",
-        "exception_traceback": "RewardFileNotFoundError: no reward was written",
-        "occurred_at": "2026-11-08T00:00:00Z",
-    }
-    result_path.write_text(json.dumps(result, indent=2) + "\n")
-    score_path = run / "score.json"
-    score = json.loads(score_path.read_text())
-    score["task_verifier"] = None
-    score["missing_evidence"] = {"task_verifier": "No task verifier result was supplied."}
-    score_path.write_text(json.dumps(score, indent=2) + "\n")
-    row.update({
-        "row_id": "C022",
-        "scenario": "verifier-failure",
-        "registered_node_id": (
-            "tests/test_live_verifier_failure.py::"
-            "test_unsuccessful_real_execution_remains_retrievable_through_mcp[C022]"
         ),
         "transformation": "existing missing-dependency verifier mutation",
     })

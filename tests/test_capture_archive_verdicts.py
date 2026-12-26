@@ -1,4 +1,8 @@
-"""The production archive verifier's verdict on each kind of returned capture archive."""
+"""The production archive verifier's verdict on each kind of returned capture archive.
+
+Passing Claude Code controls (runtime limit, cancellation, verifier failure) are checked only on complete recordings,
+which are not in this package.
+"""
 
 from __future__ import annotations
 
@@ -18,7 +22,7 @@ from tests.capture_archive_rows import (
     CAPTURE, VERIFY, bind_payload_source, load_verifier_module, original_response, patch_verifier,
     pack_claude_cancellation_row, pack_claude_runtime_limit_row,
     pack_failed_launch_row, pack_launchless_row, pack_mini_cancellation_row, pack_mini_runtime_limit_row,
-    pack_refusal_row, pack_scenario_row, prepare_registered_plan_checkout,
+    pack_refusal_row, pack_scenario_row, pack_verifier_failure_row, prepare_registered_plan_checkout,
     prepare_verifier_checkout, refresh_row_binding, repack_archive, set_native_reward, verify_row_archive,
     write_original_responses,
 )
@@ -758,3 +762,149 @@ def test_a_retrieval_without_a_recorded_response_names_it(tmp_path, monkeypatch)
     assert "score_trace" in verdict["reason"]
     assert "ordinary verifier exception" not in verdict["reason"]
     assert "KeyError" not in verdict["reason"]
+
+
+def test_a_consistent_reward_zero_launch_can_pass_capture(tmp_path):
+    row, plan, archive = pack_scenario_row(tmp_path, scenario=None)
+    set_native_reward(tmp_path, 0.0)
+    launch_path = tmp_path / "payload" / "runs" / CAPTURE.name / "launch.json"
+    launch = json.loads(launch_path.read_text())
+    launch.update({"outcome": "failed", "verifier_reward": 0.0})
+    launch_path.write_text(json.dumps(launch, indent=2) + "\n")
+    repack_archive(archive, tmp_path / "payload")
+
+    result, verdict = verify_row_archive(plan, row, archive, tmp_path / "verification")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert verdict["outcome"] == "capture-pass"
+
+
+def test_a_mini_runtime_limit_control_with_its_witness_passes(tmp_path):
+    """A mini run that ended in LimitsExceeded reached its configured step
+    limit; that exit status is the native witness."""
+    row, plan, archive = pack_mini_runtime_limit_row(tmp_path, exit_status="LimitsExceeded")
+
+    result, verdict = verify_row_archive(plan, row, archive, tmp_path / "verification")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert verdict["outcome"] == "capture-pass"
+    assert verdict["junit_passed"] is True
+
+
+def test_a_retained_acceptance_capture_passes_the_production_verifier(tmp_path):
+    row, plan, archive = pack_scenario_row(tmp_path)
+
+    result, verdict = verify_row_archive(plan, row, archive, tmp_path / "verification")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert verdict["outcome"] == "capture-pass"
+    assert verdict["capture"]["native_parity"] is True
+
+
+def test_a_skipped_junit_case_returns_a_written_capture_failure(tmp_path):
+    row, plan, archive = pack_scenario_row(tmp_path, scenario=None)
+    (tmp_path / "payload" / "junit.xml").write_text(
+        "<?xml version=\"1.0\"?><testsuite><testcase "
+        "name=\"test_real_stdio_launch_returns_valid_execution_and_score[TEST]\">"
+        "<skipped message=\"not run\"/></testcase></testsuite>")
+    repack_archive(archive, tmp_path / "payload")
+
+    result, verdict = verify_row_archive(plan, row, archive, tmp_path / "verification")
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    assert verdict is not None, result.stderr + result.stdout
+    assert verdict["outcome"] == "capture-fail"
+    assert verdict["junit_passed"] is False
+    assert "did not execute" in verdict["reason"]
+
+
+def test_malformed_junit_returns_a_written_capture_failure(tmp_path):
+    row, plan, archive = pack_scenario_row(tmp_path)
+    (tmp_path / "payload" / "junit.xml").write_text("<testsuite><testcase")
+    repack_archive(archive, tmp_path / "payload")
+
+    result, verdict = verify_row_archive(plan, row, archive, tmp_path / "verification")
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    assert verdict is not None, result.stderr + result.stdout
+    assert verdict["outcome"] == "capture-fail"
+    assert "JUnit" in verdict["reason"], verdict["reason"]
+    assert verdict["continue"] is False
+
+
+@pytest.mark.parametrize("row_id", ["C015", "C016", "C017"])
+def test_mini_cancellation_controls_are_judged_on_their_scenario(tmp_path, row_id):
+    row, plan, archive = pack_mini_cancellation_row(tmp_path, row_id)
+
+    result, verdict = verify_row_archive(plan, row, archive, tmp_path / "verification")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert verdict["outcome"] == "capture-pass"
+    assert verdict["junit_passed"] is True
+
+
+def test_retained_capture_verifies_with_fresh_retrieval(tmp_path):
+    row, plan, archive = pack_scenario_row(tmp_path, scenario=None)
+
+    result, verdict = verify_row_archive(plan, row, archive, tmp_path / "verification")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert verdict["outcome"] == "capture-pass"
+    assert verdict["capture"]["native_parity"] is True
+    assert verdict["continue"] is True
+
+
+@pytest.mark.parametrize("relative", [
+    "evidence/failure-control/captures",
+    "evidence/produced-runs",
+])
+def test_retained_control_layouts_are_found_by_the_production_verifier(tmp_path, relative):
+    row, plan, archive = pack_scenario_row(tmp_path, scenario="acceptance")
+    run = tmp_path / "payload" / "runs" / CAPTURE.name
+    destination = tmp_path / "payload" / relative / CAPTURE.name
+    destination.parent.mkdir(parents=True)
+    shutil.move(str(run), str(destination))
+    repack_archive(archive, tmp_path / "payload")
+
+    result, verdict = verify_row_archive(plan, row, archive, tmp_path / "verification")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert verdict["outcome"] == "capture-pass"
+
+
+def test_transport_metadata_is_not_part_of_the_compared_response_payload(tmp_path):
+    """The evidence contract (campaigns/capture/PROTOCOL.md) compares the
+    response payload without the transport metadata: the server's announced
+    name and version identify the build, not the row. The retained 2026-10-29
+    recording announces `compaction-bench-mcp` while this build announces
+    `agent-trace-testbed-mcp` (mcp_adapter/server.py), so a pair whose evidence
+    matches must not be rejected on that metadata."""
+    row, plan, archive = pack_scenario_row(tmp_path, scenario=None)
+    payload = tmp_path / "payload"
+    write_original_responses(payload, row)
+    transcript = payload / "evidence" / "mcp-stdio.jsonl"
+    frames = [json.loads(line) for line in transcript.read_text().splitlines()]
+    for frame in frames:
+        message = frame["message"]
+        if frame["direction"] == "server_to_client":
+            message["result"]["_meta"] = {"io.modelcontextprotocol/serverInfo": {
+                "name": "compaction-bench-mcp", "version": ""}}
+    transcript.write_text("".join(json.dumps(frame) + "\n" for frame in frames))
+    repack_archive(archive, payload)
+
+    result, verdict = verify_row_archive(plan, row, archive, tmp_path / "verification", bind_original=False)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert verdict["outcome"] == "capture-pass"
+    assert not any(verdict["original_retrieval"].values())
+
+
+def test_verifier_failure_control_uses_its_retained_original_response(tmp_path):
+    row, plan, archive = pack_verifier_failure_row(tmp_path)
+
+    result, verdict = verify_row_archive(plan, row, archive, tmp_path / "verification")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert verdict["outcome"] == "capture-pass"
+    assert verdict["original_retrieval"] == {
+        "original_get_trace_vs_retained": {}, "original_get_trace_vs_fresh": {}}

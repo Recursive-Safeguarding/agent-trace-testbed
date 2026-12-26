@@ -1,7 +1,7 @@
-"""Lists of cases that damage a completed capture, and a check that the census tables cover the plan.
+"""Check completed Mini captures and the census tables for every registered model.
 
-The two lists below say, for each agent, what to damage. No test in this package runs them. The test in
-this file checks that every agent and model of the plan has an entry in the census tables.
+Damaged Claude Code sessions are tested only on complete recordings, which are not in this package:
+the exported sessions omit events that later events name as parents.
 """
 
 from __future__ import annotations
@@ -13,18 +13,12 @@ import pytest
 from tests.capture_archive_rows import (
     PLAN, PROJECT, write_original_responses,
 )
-from tests.test_capture_exclusions import edit_json, trial_of
+from tests.test_capture_exclusions import COUNTED, edit_json, expect, observe, trial_of
 
 PASSED = ("capture-pass", 0, 60, 0.04870291)
-EVIDENCE = PROJECT / "evidence" / "trace-testbed-2026-10-29"
-CLAUDE_CAPTURE = EVIDENCE / "captures-mcp-cohort" / "mcp-f507e2b1ffa0407695d16a478eef2c70"
-MINI_REAL = EVIDENCE / "captures-final-lock" / "mcp-2eb4a502553b4566bbb8b9e2d7a45788"
 WRONG = "bedrock/converse/other-model"
 PLAN_ROWS = json.loads(PLAN.read_text())["rows"]
 PLAN_PAIRS = {(row["agent"], row["model"]) for row in PLAN_ROWS}
-FIRST_CLAUDE_SUM_ROW = next(
-    row["row_id"] for row in PLAN_ROWS
-    if row["kind"] == "planned" and row["agent"] == "claude-code" and row["task_id"] == "mcp-workspace-sum")
 
 
 def completed(edit=None):
@@ -44,10 +38,6 @@ def completed(edit=None):
     return change
 
 
-def sessions_of(trial):
-    return sorted((trial / "agent" / "sessions" / "projects" / "-work").glob("*.jsonl"))
-
-
 # --- Where each claim sits ------------------------------------------------------------------------
 
 RECORDS = {
@@ -57,30 +47,18 @@ RECORDS = {
     "job config.json": lambda run, trial: run / "harbor" / "config.json",
     "job lock.json": lambda run, trial: run / "harbor" / "lock.json",
     "job result.json": lambda run, trial: run / "harbor" / "result.json",
-    "trajectory.json": lambda run, trial: run / "trajectory.json",
-    "score.json": lambda run, trial: run / "score.json",
     "agent trajectory.json": lambda run, trial: trial / "agent" / "trajectory.json",
-    "trajectory.harbor.json": lambda run, trial: trial / "agent" / "trajectory.harbor.json",
     "mini native": lambda run, trial: trial / "agent" / "mini-swe-agent.trajectory.json",
-    "claude session": lambda run, trial: sessions_of(trial)[0],
 }
-BASENAME = {
-    "job config.json": "config.json", "job lock.json": "lock.json", "job result.json": "result.json",
-    "agent trajectory.json": "trajectory.json", "mini native": "mini-swe-agent.trajectory.json",
-    "claude session": ".jsonl",
-}
-FIRST_AGENT_STEP = "first-agent-step"
 FIRST_ASSISTANT = "first-assistant"
 JOB_EVALS_KEY = "job-evals-key"
-MODEL_USAGE_KEY = "model-usage-key"
+
 
 def resolve(document, path):
     """The container and key that `path` names in `document`, with the markers turned into indices."""
     node = document
     for step in path[:-1]:
-        if step == FIRST_AGENT_STEP:
-            step = next(i for i, item in enumerate(node) if item.get("source") == "agent")
-        elif step == FIRST_ASSISTANT:
+        if step == FIRST_ASSISTANT:
             step = next(i for i, item in enumerate(node) if item.get("role") == "assistant")
         node = node[step]
     return node, path[-1]
@@ -105,43 +83,14 @@ def damage(kind, relative, path, wrong):
                 if kind == "wrong-value":
                     container[wrong] = value
                 return
-            if path == (MODEL_USAGE_KEY,):
-                container, leaf = document["agent_result"], "model_usage"
-                usage = container[leaf]
-                (key,) = usage
-                value = usage.pop(key)
-                if kind == "wrong-value":
-                    usage[wrong] = value
-                return
             container, leaf = resolve(document, path)
             if kind == "wrong-value":
                 container[leaf] = wrong
             else:
                 del container[leaf]
 
-        if record.suffix == ".jsonl":
-            events = [json.loads(line) for line in record.read_text().splitlines()]
-            for event in events:
-                holder, leaf = event, None
-                try:
-                    holder, leaf = resolve(event, path)
-                    holder[leaf]
-                except (KeyError, IndexError, TypeError):
-                    continue
-                if kind == "wrong-value":
-                    holder[leaf] = wrong
-                else:
-                    del holder[leaf]
-                break
-            else:
-                raise AssertionError(f"no event carries {path}")
-            record.write_text("".join(json.dumps(event) + "\n" for event in events))
-        else:
-            edit_json(record, edit_document)
+        edit_json(record, edit_document)
     return change
-
-
-# --- Changes to a capture, listed for each agent --------------------------------------------------
 
 
 def _atif_and_score_agree_on_another_model(payload, run, checkout, row):
@@ -159,32 +108,23 @@ def _atif_and_score_agree_on_another_model(payload, run, checkout, row):
 # trajectory.json and in score.json together.
 MINI_THROUGH_THE_VERIFIER = [
     pytest.param(damage("wrong-value", "result.json", ("agent_info", "model_info", "name"), "converse/other-model"),
-                 id="agent-info-model"),
+                 "result.json: agent_info.model_info.name", id="agent-info-model"),
     pytest.param(damage("wrong-value", "mini native", ("info", "config", "model", "model_name"), WRONG),
-                 id="native-model"),
-    pytest.param(_atif_and_score_agree_on_another_model, id="atif-and-score"),
-    pytest.param(damage("wrong-value", "config.json", ("agent", "model_name"), WRONG), id="trial-config-model"),
-    pytest.param(damage("unreadable", "config.json", (), None), id="trial-config-unreadable"),
-    pytest.param(damage("record-deleted", "config.json", (), None), id="trial-config-deleted"),
-    pytest.param(damage("record-deleted", "lock.json", (), None), id="trial-lock-deleted"),
-    pytest.param(damage("record-deleted", "job config.json", (), None), id="job-config-deleted"),
-    pytest.param(damage("record-deleted", "job lock.json", (), None), id="job-lock-deleted"),
+                 "info.config.model.model_name", id="native-model"),
+    pytest.param(_atif_and_score_agree_on_another_model, "trajectory.json: agent.model_name", id="atif-and-score"),
+    pytest.param(damage("wrong-value", "config.json", ("agent", "model_name"), WRONG), "config.json: agent.model_name", id="trial-config-model"),
+    pytest.param(damage("unreadable", "config.json", (), None), "config.json: the record cannot be read", id="trial-config-unreadable"),
+    pytest.param(damage("record-deleted", "config.json", (), None), "/config.json: the file is missing", id="trial-config-deleted"),
+    pytest.param(damage("record-deleted", "lock.json", (), None), "/lock.json: the file is missing", id="trial-lock-deleted"),
+    pytest.param(damage("record-deleted", "job config.json", (), None), "harbor/config.json: the file is missing", id="job-config-deleted"),
+    pytest.param(damage("record-deleted", "job lock.json", (), None), "harbor/lock.json: the file is missing", id="job-lock-deleted"),
     pytest.param(damage("field-deleted", "result.json", ("agent_info", "model_info", "name"), None),
-                 id="agent-info-model-deleted"),
+                 "agent_info.model_info.name", id="agent-info-model-deleted"),
     pytest.param(damage("field-deleted", "mini native", ("messages", FIRST_ASSISTANT, "extra", "response", "model"), None),
-                 id="native-response-model-deleted"),
+                 "lacks extra.response.model", id="native-response-model-deleted"),
     pytest.param(damage("wrong-value", "job result.json", (JOB_EVALS_KEY,), "mini-swe-agent__converse/other-model__adhoc"),
-                 id="job-tally-key"),
-    pytest.param(damage("wrong-value", "agent trajectory.json", ("agent", "model_name"), WRONG), id="agent-trajectory-model"),
-]
-
-
-CLAUDE_THROUGH_THE_VERIFIER = [
-    pytest.param(damage("wrong-value", "claude session", ("message", "model"), "claude-other-4-6"), id="native-model"),
-    pytest.param(damage("wrong-value", "result.json", ("agent_info", "model_info", "name"), "us.anthropic.claude-other-4-6"),
-                 id="agent-info-model"),
-    pytest.param(damage("wrong-value", "trajectory.json", ("agent", "model_name"), "claude-other-4-6"), id="atif-model"),
-    pytest.param(damage("record-deleted", "claude session", (), None), id="native-deleted"),
+                 "stats.evals.mini-swe-agent__converse/other-model", id="job-tally-key"),
+    pytest.param(damage("wrong-value", "agent trajectory.json", ("agent", "model_name"), WRONG), "agent/trajectory.json: agent.model_name", id="agent-trajectory-model"),
 ]
 
 
@@ -250,15 +190,55 @@ def test_every_agent_and_model_of_the_plan_has_a_table_entry():
     assert PLAN_PAIRS <= NAMES.keys(), "the verifier must still cover every registered model"
 
 
-# --- The retained captures whose agent and model the plan names -----------------------------------
+def test_a_complete_mini_capture_of_the_registered_row_passes(tmp_path):
+    observed = observe(tmp_path, change=completed(), bind_original=False)
+    assert observed["result"][:3] == PASSED[:3], observed["reason"]
+    assert observed["reason"] == ""
 
-def _real_captures():
-    runs = []
-    for run in sorted(EVIDENCE.glob("captures*/mcp-*")):
-        launch = json.loads((run / "launch.json").read_text()) if (run / "launch.json").is_file() else None
-        if launch is None:
-            continue
-        agent = launch.get("agent", "mini-swe-agent")
-        if (agent, launch["model"]) in PLAN_PAIRS:
-            runs.append(pytest.param(run, agent, launch, id=run.parent.name + "/" + run.name[:12]))
-    return runs
+
+def test_a_contradictory_trial_config_is_a_counted_failure_even_when_it_names_the_planned_model(tmp_path):
+    """The independent config.json must equal the result's own configuration, not only name the model."""
+    def change(payload, run, checkout, row):
+        edit_json(trial_of(run) / "config.json", lambda d: d["agent"]["kwargs"].update(cost_limit="9.0"))
+    observed = observe(tmp_path, change=completed(change), bind_original=False)
+    expect(observed, COUNTED)
+    assert "config.json" in observed["reason"]
+
+
+@pytest.mark.parametrize("edit,reason", MINI_THROUGH_THE_VERIFIER)
+def test_a_damaged_mini_capture_is_a_counted_failure_through_the_verifier(tmp_path, edit, reason):
+    observed = observe(tmp_path, change=completed(edit), bind_original=False)
+    expect(observed, COUNTED)
+    assert reason in observed["reason"], observed["reason"]
+
+
+@pytest.mark.parametrize("field,value", [("model", WRONG), ("task_id", "other-task")])
+def test_a_launch_request_that_names_another_task_or_model_is_a_counted_failure(tmp_path, field, value):
+    observed = observe(tmp_path, change=_with_launch_request(**{field: value}), bind_original=False)
+    expect(observed, COUNTED)
+    assert "mcp-stdio.jsonl" in observed["reason"] and field in observed["reason"], observed["reason"]
+
+
+def test_a_launch_request_that_names_the_planned_task_and_model_passes(tmp_path):
+    observed = observe(tmp_path, change=_with_launch_request(), bind_original=False)
+    assert observed["result"][:3] == PASSED[:3], observed["reason"]
+
+
+def test_a_task_checksum_that_is_not_the_retained_task_is_a_counted_failure(tmp_path):
+    def change(payload, run, checkout, row):
+        edit_json(trial_of(run) / "lock.json", lambda d: d["task"].update(digest="sha256:" + "0" * 64))
+    observed = observe(tmp_path, change=completed(change), bind_original=False)
+    expect(observed, COUNTED)
+    assert "lock.json" in observed["reason"] and "digest" in observed["reason"]
+
+
+@pytest.mark.parametrize("name,edit", [
+    ("exit-zero-beside-a-failed-case", both(_status(0), _case("<failure/>"))),
+    ("exit-zero-beside-an-errored-case", both(_status(0), _case("<error/>"))),
+    ("exit-one-beside-a-passed-case", _status(1)),
+    ("junit-deleted", lambda payload, run, checkout, row: (payload / "junit.xml").unlink()),
+])
+def test_an_exit_status_that_contradicts_the_registered_case_is_a_counted_failure(tmp_path, name, edit):
+    observed = observe(tmp_path, change=completed(edit), bind_original=False)
+    expect(observed, COUNTED)
+    assert "pytest.exit" in observed["reason"] or "junit.xml" in observed["reason"], observed["reason"]
