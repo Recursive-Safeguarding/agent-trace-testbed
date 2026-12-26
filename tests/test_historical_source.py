@@ -275,6 +275,7 @@ def test_a_live_control_identity_resolves_only_to_bytes_inside_the_package(tmp_p
         path.write_text(text)
     (package / "linked.py").symlink_to(outside)
     (task_file.parent / "linked.sh").symlink_to(outside)
+    (task_file.parent / "implementation.py").symlink_to(inside)
     evidence = package / "evidence" / "trace-testbed-2026-10-29"
     capture = evidence / "captures" / ("mcp-" + "c" * 32)
     capture.mkdir(parents=True)
@@ -290,6 +291,9 @@ def test_a_live_control_identity_resolves_only_to_bytes_inside_the_package(tmp_p
         f"implementation/{outside}": sha(outside),
         "implementation/linked.py": sha(outside),
         "task/../../../../outside.py": sha(outside),
+        "task/../../../rs_scoring/inside.py": sha(inside),
+        "task/t/implementation.py": sha(inside),
+        "task/t/../t/task.toml": sha(task_file),
         # Only the task tree's link to the outside file has this hash.
         "task/t/copied.sh": sha(outside),
     }

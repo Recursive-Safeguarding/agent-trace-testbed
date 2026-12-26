@@ -89,7 +89,10 @@ def package_file(package: Path, relative: str) -> Path | None:
         identity = relative.removeprefix("implementation/")
         path = package / identity
     elif relative.startswith("task/"):
-        path = package / "runtimes" / "trace_testbed" / relative
+        task_tree = package / "runtimes" / "trace_testbed" / "task"
+        path = task_tree.parent / relative
+        if ".." in PurePosixPath(relative).parts or not in_package(task_tree, path):
+            return None
     else:
         return None
     return path if in_package(package, path) else None
@@ -224,7 +227,7 @@ def verify_all(evidence_root: Path) -> tuple[list[dict], list[dict], dict, dict]
             verified["captures"] += 1
     task_tree = package / "runtimes" / "trace_testbed" / "task"
     task_hashes = {sha256_of(path) for path in task_tree.rglob("*")
-                   if path.is_file() and in_package(package, path)}
+                   if path.is_file() and in_package(package, path) and in_package(task_tree, path)}
     for identity_path in controls:
         run_id = identity_path.parent.name
         identities = json.loads(identity_path.read_text())["sha256"]
@@ -237,6 +240,10 @@ def verify_all(evidence_root: Path) -> tuple[list[dict], list[dict], dict, dict]
                 continue
             blob = historical / "blobs" / sha
             own = package_file(package, relative)
+            if namespace_of(relative) == "task" and own is None:
+                problems.append({"run_id": run_id, "path": relative, "sha256": sha,
+                                 "reason": "no bytes in the package"})
+                continue
             if ((in_package(package, blob) and sha256_of(blob) == sha)
                     or (own is not None and sha256_of(own) == sha)
                     or (namespace_of(relative) == "task" and sha in task_hashes)):
