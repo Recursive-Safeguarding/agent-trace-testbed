@@ -98,6 +98,29 @@ def wait_for_marker(marker: Path, deadline: float = 60.0) -> None:
     raise AssertionError(f"Effect marker {marker} never appeared; runner failed early")
 
 
+def interrupt_at_marker(runner: subprocess.Popen, marker: Path, deadline: float = 60.0) -> None:
+    try:
+        wait_for_marker(marker, deadline)
+    finally:
+        try:
+            os.killpg(runner.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        runner.wait(timeout=30)
+
+
+def test_missing_marker_still_reaps_the_runner(tmp_path):
+    runner = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        with pytest.raises(AssertionError, match="never appeared"):
+            interrupt_at_marker(runner, tmp_path / "missing", deadline=0)
+        assert runner.returncode == -signal.SIGKILL
+    finally:
+        if runner.poll() is None:
+            runner.kill()
+            runner.wait()
+
+
 def run_until_interrupted(tmp_path: Path, agent_class: str, *,
                           single_message: bool = False) -> dict:
     """Start the runner, wait for the second command's effect, SIGKILL the group."""
@@ -122,14 +145,7 @@ def run_until_interrupted(tmp_path: Path, agent_class: str, *,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-    try:
-        wait_for_marker(marker)
-        # The second command is running: its effect exists, its result does not.
-        os.killpg(runner.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    finally:
-        runner.wait(timeout=30)
+    interrupt_at_marker(runner, marker)
     return json.loads(output_path.read_text())
 
 
